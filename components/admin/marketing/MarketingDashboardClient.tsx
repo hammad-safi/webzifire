@@ -122,7 +122,7 @@ export function MarketingDashboardClient() {
 
   // Step 1: Batch Configuration State
   const [targetPreset, setTargetPreset] = useState<ProspectingPreset>("appsumo_saas");
-  const [batchLimit, setBatchLimit] = useState<number>(25);
+  const [batchLimit, setBatchLimit] = useState<number>(10);
 
   // Step 2: Bulk Selection State
   const [selectedSeqKeys, setSelectedSeqKeys] = useState<Set<string>>(new Set());
@@ -257,89 +257,141 @@ export function MarketingDashboardClient() {
     }
   };
 
-  // Run Scaled On-Demand Prospecting Sprint (Auto-chunked to stay under Vercel serverless execution bounds)
+  // Safe JSON fetch helper for marketing API calls
+  const postMarketingRun = async (payload: Record<string, unknown>) => {
+    const res = await fetch("/api/admin/marketing/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const text = await res.text();
+    let json: any = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      if (res.status === 504 || text.includes("An error occurred") || text.includes("FUNCTION_INVOCATION_TIMEOUT")) {
+        throw new Error("Server timeout (504): Request exceeded Vercel's 10s execution limit.");
+      }
+      throw new Error(`Server returned HTTP ${res.status}: ${text.slice(0, 150)}`);
+    }
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || `Request failed with status ${res.status}`);
+    }
+    return json.result;
+  };
+
+  // Run Scaled 3-Phase Prospecting Sprint (Discover -> Process 2/chunk -> Finalize, keeping every HTTP call <4s)
   const handleRunSprint = async () => {
     setRunningSprint(true);
     setBanner(null);
-    setSprintStatusText(`Initializing AI sprint for ${batchLimit} targets...`);
+    setSprintStatusText(`Phase 1: Discovering up to ${batchLimit} fresh targets...`);
+
+    let totalEvaluated = 0;
+    let totalQualified = 0;
+    let totalContacts = 0;
+    let totalOpportunities = 0;
+    let totalOutreach = 0;
+    const processedCompanies: Array<{ name: string; domain: string; score: number; priority: string }> = [];
+    const chunkErrors: string[] = [];
 
     try {
-      const totalToRun = batchLimit;
-      const chunkSize = 6; // Safe chunk size per HTTP request (~4-6s)
-      const runs = Math.ceil(totalToRun / chunkSize);
+      // Phase 1: Discover candidate companies in <3s
+      const discoverResult = await postMarketingRun({
+        mode: "discover",
+        batch_limit: batchLimit,
+        preset: targetPreset
+      });
 
-      let totalEvaluated = 0;
-      let totalQualified = 0;
-      let totalContacts = 0;
-      let totalOutreach = 0;
-      let lastErrors: string[] = [];
+      const candidates = Array.isArray(discoverResult?.candidates) ? discoverResult.candidates : [];
+      if (candidates.length === 0) {
+        setBanner({
+          type: "err",
+          text: "No new unique companies found for this preset. Try switching presets (e.g. AppSumo SaaS, E-Commerce, Real Estate)."
+        });
+        return;
+      }
 
-      for (let runIdx = 0; runIdx < runs; runIdx++) {
-        const remaining = totalToRun - totalEvaluated;
-        if (remaining <= 0) break;
-        const currentLimit = Math.min(chunkSize, remaining);
+      // Phase 2: Evaluate & draft outreach in safe 2-company chunks (<4s per request)
+      const CHUNK_SIZE = 2;
+      const totalChunks = Math.ceil(candidates.length / CHUNK_SIZE);
+
+      for (let i = 0; i < candidates.length; i += CHUNK_SIZE) {
+        const chunkIdx = Math.floor(i / CHUNK_SIZE) + 1;
+        const chunk = candidates.slice(i, i + CHUNK_SIZE);
 
         setSprintStatusText(
-          runs > 1
-            ? `Batch ${runIdx + 1} of ${runs}: Hunting ${currentLimit} targets (${totalEvaluated} found so far)...`
-            : `Hunting & evaluating ${currentLimit} targets in parallel...`
+          `Phase 2 (${chunkIdx}/${totalChunks}): Analyzing & drafting pitches (${totalEvaluated}/${candidates.length} ready)...`
         );
 
-        const res = await fetch("/api/admin/marketing/run", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ batch_limit: currentLimit, preset: targetPreset })
-        });
-
-        // Safely inspect response text to prevent "Unexpected token 'A', An error occurred..." HTML parse crashes
-        const text = await res.text();
-        let json: any = null;
         try {
-          json = JSON.parse(text);
-        } catch {
-          if (res.status === 504 || text.includes("An error occurred") || text.includes("FUNCTION_INVOCATION_TIMEOUT")) {
-            throw new Error("Server timeout (504): The batch size exceeded Vercel's function execution limit (10s). Any leads discovered in previous chunks were preserved.");
+          const batchRes = await postMarketingRun({
+            mode: "process_batch",
+            candidates: chunk,
+            preset: targetPreset
+          });
+
+          totalEvaluated += Number(batchRes.companies_evaluated || 0);
+          totalQualified += Number(batchRes.companies_qualified || 0);
+          totalContacts += Number(batchRes.contacts_created || 0);
+          totalOpportunities += Number(batchRes.opportunities_created || 0);
+          totalOutreach += Number(batchRes.outreach_drafts_created || 0);
+          if (Array.isArray(batchRes.processed_companies)) {
+            processedCompanies.push(...batchRes.processed_companies);
           }
-          throw new Error(`Server returned HTTP ${res.status}: ${text.slice(0, 150)}`);
+          if (Array.isArray(batchRes.errors) && batchRes.errors.length > 0) {
+            chunkErrors.push(...batchRes.errors);
+          }
+        } catch (chunkErr: any) {
+          chunkErrors.push(chunkErr?.message || `Chunk ${chunkIdx} failed`);
         }
 
-        if (!res.ok || !json.success) {
-          const errMsg = json?.error || "Failed running prospecting sprint.";
-          lastErrors.push(errMsg);
-          break;
-        }
-
-        const r = json.result;
-        totalEvaluated += r.companies_evaluated;
-        totalQualified += r.companies_qualified;
-        totalContacts += r.contacts_created;
-        totalOutreach += r.outreach_drafts_created;
-
-        // If no new unique candidates were returned in this chunk, avoid endless loops
-        if (r.companies_evaluated === 0) {
-          break;
-        }
-
-        // Small pause between chunks
-        if (runIdx < runs - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 300));
+        if (i + CHUNK_SIZE < candidates.length) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
         }
       }
 
+      // Phase 3: Finalize daily report (<2s)
       if (totalEvaluated > 0) {
+        setSprintStatusText("Phase 3: Saving executive intelligence summary...");
+        try {
+          await postMarketingRun({
+            mode: "finalize",
+            processed_companies: processedCompanies,
+            qualified_count: totalQualified,
+            contacts_created: totalContacts,
+            opportunities_created: totalOpportunities,
+            outreach_created: totalOutreach
+          });
+        } catch {
+          // Non-critical if report rollup fails
+        }
+
         setBanner({
           type: "ok",
-          text: `🎉 AI Sprint Completed! Hunted ${totalEvaluated} targets, qualified ${totalQualified} high-fit leads, identified ${totalContacts} decision-makers, and drafted ${totalOutreach} personalized outreach emails.`
+          text: `🎉 AI Sprint Completed! Hunted ${totalEvaluated} targets, qualified ${totalQualified} high-fit leads, identified ${totalContacts} decision-makers, and drafted ${totalOutreach} personalized outreach emails.${
+            chunkErrors.length > 0 ? ` (${chunkErrors.length} partial note: ${chunkErrors[0]})` : ""
+          }`
         });
         await loadData();
         setActiveStepTab("step2_review");
         setSequenceFilter("pending_review");
-      } else if (lastErrors.length > 0) {
-        setBanner({ type: "err", text: lastErrors.join("; ") });
+      } else {
+        setBanner({
+          type: "err",
+          text: chunkErrors.length > 0 ? `Sprint error: ${chunkErrors.join("; ")}` : "Failed to evaluate targets."
+        });
       }
     } catch (err: any) {
       console.error("[MarketingDashboard] Sprint error:", err);
-      setBanner({ type: "err", text: `Sprint error: ${err?.message || "Unknown error"}` });
+      if (totalEvaluated > 0) {
+        await loadData();
+        setBanner({
+          type: "ok",
+          text: `Partial AI Sprint Completed: ${totalEvaluated} targets saved before interruption (${err?.message || "timeout"}).`
+        });
+      } else {
+        setBanner({ type: "err", text: `Sprint error: ${err?.message || "Unknown error"}` });
+      }
     } finally {
       setRunningSprint(false);
       setSprintStatusText("");

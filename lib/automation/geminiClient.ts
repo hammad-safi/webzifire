@@ -89,10 +89,13 @@ async function sleep(ms: number) {
 async function fetchWithRetry(
   url: string,
   body: Record<string, unknown>,
-  maxRetries = 2
+  maxRetries = 2,
+  timeoutMs = 20000
 ): Promise<Response> {
   let lastError: unknown = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -101,8 +104,10 @@ async function fetchWithRetry(
           "x-goog-api-key": getApiKey(),
         },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
 
+      clearTimeout(timer);
       if (res.ok) return res;
       if (res.status === 429 || res.status >= 500) {
         if (attempt < maxRetries) {
@@ -112,6 +117,7 @@ async function fetchWithRetry(
       }
       return res;
     } catch (err) {
+      clearTimeout(timer);
       lastError = err;
       if (attempt < maxRetries) {
         await sleep(1500 * Math.pow(2, attempt));
@@ -264,14 +270,24 @@ export async function callGeminiStructuredJson<T>(params: {
   preferPro?: boolean;
   temperature?: number;
   maxOutputTokens?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
+  maxModelAttempts?: number;
 }): Promise<{ data: T; modelUsed: string }> {
-  const candidateModels = [
+  const allCandidateModels = [
     "gemini-2.5-flash",
+    "gemini-flash-latest",
     "gemini-2.0-flash",
     "gemini-1.5-flash",
-    "gemini-flash-latest",
     "gemini-1.5-pro",
   ];
+  const candidateModels = params.maxModelAttempts
+    ? allCandidateModels.slice(0, params.maxModelAttempts)
+    : allCandidateModels;
+
+  const timeoutMs = params.timeoutMs ?? 20000;
+  const maxRetries = params.maxRetries ?? 2;
+  const skipAwaitLog = timeoutMs < 10000;
 
   let lastErrorMsg = "";
 
@@ -290,13 +306,22 @@ export async function callGeminiStructuredJson<T>(params: {
       payload.system_instruction = { parts: [{ text: params.systemInstruction }] };
     }
 
-    const res = await fetchWithRetry(url, payload);
+    let res: Response;
+    try {
+      res = await fetchWithRetry(url, payload, maxRetries, timeoutMs);
+    } catch (fetchErr) {
+      lastErrorMsg = `${model} fetch error: ${
+        fetchErr instanceof Error ? fetchErr.message : String(fetchErr)
+      }`;
+      continue;
+    }
+
     const latencyMs = Date.now() - start;
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
       lastErrorMsg = `${model} HTTP ${res.status}: ${errBody.slice(0, 300)}`;
-      await logAiUsage({
+      const logPromise = logAiUsage({
         articleId: params.articleId,
         jobType: params.jobType,
         model,
@@ -306,6 +331,7 @@ export async function callGeminiStructuredJson<T>(params: {
         success: false,
         errorMessage: lastErrorMsg,
       });
+      if (!skipAwaitLog) await logPromise;
       continue;
     }
 
@@ -326,7 +352,7 @@ export async function callGeminiStructuredJson<T>(params: {
 
     try {
       const parsed = JSON.parse(cleaned) as T;
-      await logAiUsage({
+      const logPromise = logAiUsage({
         articleId: params.articleId,
         jobType: params.jobType,
         model,
@@ -335,12 +361,13 @@ export async function callGeminiStructuredJson<T>(params: {
         latencyMs,
         success: true,
       });
+      if (!skipAwaitLog) await logPromise;
       return { data: parsed, modelUsed: model };
     } catch (parseErr) {
       lastErrorMsg = `${model} invalid JSON: ${
         parseErr instanceof Error ? parseErr.message : String(parseErr)
       }`;
-      await logAiUsage({
+      const logPromise = logAiUsage({
         articleId: params.articleId,
         jobType: params.jobType,
         model,
@@ -350,6 +377,7 @@ export async function callGeminiStructuredJson<T>(params: {
         success: false,
         errorMessage: lastErrorMsg,
       });
+      if (!skipAwaitLog) await logPromise;
     }
   }
 

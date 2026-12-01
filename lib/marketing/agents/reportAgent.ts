@@ -60,7 +60,10 @@ Output STRICT JSON matching schema:
       recommended_actions: string[];
     }>({
       prompt,
-      jobType: "b2b_qualification"
+      jobType: "b2b_qualification",
+      timeoutMs: 3500,
+      maxRetries: 0,
+      maxModelAttempts: 1,
     });
 
     const parsed = result?.data;

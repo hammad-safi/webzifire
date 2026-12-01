@@ -474,6 +474,9 @@ Output strict JSON with an array of objects matching:
       prompt,
       jobType: "b2b_company_discovery",
       temperature: 0.35,
+      timeoutMs: 4500,
+      maxRetries: 0,
+      maxModelAttempts: 2,
     });
 
     const uniqueCandidates: DiscoveredCompanyCandidate[] = [];
@@ -494,6 +497,13 @@ Output strict JSON with an array of objects matching:
           if (uniqueCandidates.length >= limit) break;
         }
       }
+    }
+
+    if (uniqueCandidates.length < limit) {
+      const combinedExisting = new Set<string>(Array.from(existingDomains));
+      seenInBatch.forEach((d) => combinedExisting.add(d));
+      const topUp = getFallbackPresetCompanies(preset, combinedExisting, limit - uniqueCandidates.length);
+      uniqueCandidates.push(...topUp);
     }
 
     if (uniqueCandidates.length === 0) {
