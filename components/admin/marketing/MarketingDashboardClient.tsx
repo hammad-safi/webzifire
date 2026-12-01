@@ -27,12 +27,15 @@ import {
   CheckSquare,
   Square,
   Lock,
-  LogOut
+  LogOut,
+  Table2,
+  LayoutList
 } from "lucide-react";
 import { AdminNavHeader } from "../AdminNavHeader";
 import { CompanyDrawer } from "./CompanyDrawer";
 import { PipelineKanban } from "./PipelineKanban";
 import { ProspectSequenceCard, ProspectSequenceGroup } from "./ProspectSequenceCard";
+import { OutreachSequenceTable } from "./OutreachSequenceTable";
 import { matchPortfolioProof, PORTFOLIO_PROJECTS } from "@/lib/marketing/portfolioMatcher";
 import { sanitizeColdEmailCopy } from "@/lib/marketing/spamShield";
 import {
@@ -126,7 +129,8 @@ export function MarketingDashboardClient() {
   const [targetPreset, setTargetPreset] = useState<ProspectingPreset>("appsumo_saas");
   const [batchLimit, setBatchLimit] = useState<number>(10);
 
-  // Step 2: Bulk Selection State
+  // Step 2: Bulk Selection & View State
+  const [step2ViewMode, setStep2ViewMode] = useState<"table" | "cards">("table");
   const [selectedSeqKeys, setSelectedSeqKeys] = useState<Set<string>>(new Set());
   const [bulkSending, setBulkSending] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number } | null>(null);
@@ -832,14 +836,14 @@ export function MarketingDashboardClient() {
   const [companiesLimit, setCompaniesLimit] = useState(15);
   const [contactsLimit, setContactsLimit] = useState(15);
   const [opportunitiesLimit, setOpportunitiesLimit] = useState(12);
-  const [sequencesLimit, setSequencesLimit] = useState(10);
+  const [sequencesLimit, setSequencesLimit] = useState(25);
 
   useEffect(() => {
     setCompaniesLimit(15);
   }, [searchTerm, priorityFilter, countryFilter]);
 
   useEffect(() => {
-    setSequencesLimit(10);
+    setSequencesLimit(25);
   }, [sequenceFilter]);
 
   const paginatedCompanies = useMemo(() => {
@@ -1382,74 +1386,103 @@ export function MarketingDashboardClient() {
               </div>
             </div>
 
-            {/* Sub-Filters Pill Bar */}
-            <div className="flex flex-wrap items-center gap-1.5 bg-[#140A0C] p-1.5 rounded-2xl border border-[#2C181B]">
-              <button
-                type="button"
-                onClick={() => setSequenceFilter("pending_review")}
-                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
-                  sequenceFilter === "pending_review"
-                    ? "bg-[#D6334A] text-white font-bold"
-                    : "text-[#8A8175] hover:text-white"
-                }`}
-              >
-                Pending Review ({pendingReviewCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setSequenceFilter("followups_due")}
-                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer flex items-center gap-1.5 ${
-                  sequenceFilter === "followups_due"
-                    ? "bg-amber-500 text-black font-bold"
-                    : "text-amber-400/80 hover:text-amber-300"
-                }`}
-              >
-                <Bell className="w-3 h-3" />
-                <span>Follow-Ups Due ({followUpsDueCount})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSequenceFilter("active")}
-                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
-                  sequenceFilter === "active"
-                    ? "bg-[#D6334A] text-white font-bold"
-                    : "text-[#8A8175] hover:text-white"
-                }`}
-              >
-                Waiting 4 Days
-              </button>
-              <button
-                type="button"
-                onClick={() => setSequenceFilter("replied")}
-                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
-                  sequenceFilter === "replied"
-                    ? "bg-emerald-500 text-black font-bold"
-                    : "text-emerald-400/80 hover:text-emerald-300"
-                }`}
-              >
-                Replied
-              </button>
-              <button
-                type="button"
-                onClick={() => setSequenceFilter("all")}
-                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
-                  sequenceFilter === "all"
-                    ? "bg-[#D6334A] text-white font-bold"
-                    : "text-[#8A8175] hover:text-white"
-                }`}
-              >
-                All Sequences ({sequenceGroups.length})
-              </button>
+            {/* Sub-Filters Pill Bar + Table/Card View Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#140A0C] p-1.5 rounded-2xl border border-[#2C181B]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSequenceFilter("pending_review")}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
+                    sequenceFilter === "pending_review"
+                      ? "bg-[#D6334A] text-white font-bold"
+                      : "text-[#8A8175] hover:text-white"
+                  }`}
+                >
+                  Pending Review ({pendingReviewCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSequenceFilter("followups_due")}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer flex items-center gap-1.5 ${
+                    sequenceFilter === "followups_due"
+                      ? "bg-amber-500 text-black font-bold"
+                      : "text-amber-400/80 hover:text-amber-300"
+                  }`}
+                >
+                  <Bell className="w-3 h-3" />
+                  <span>Follow-Ups Due ({followUpsDueCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSequenceFilter("active")}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
+                    sequenceFilter === "active"
+                      ? "bg-[#D6334A] text-white font-bold"
+                      : "text-[#8A8175] hover:text-white"
+                  }`}
+                >
+                  Waiting 4 Days
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSequenceFilter("replied")}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
+                    sequenceFilter === "replied"
+                      ? "bg-emerald-500 text-black font-bold"
+                      : "text-emerald-400/80 hover:text-emerald-300"
+                  }`}
+                >
+                  Replied
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSequenceFilter("all")}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
+                    sequenceFilter === "all"
+                      ? "bg-[#D6334A] text-white font-bold"
+                      : "text-[#8A8175] hover:text-white"
+                  }`}
+                >
+                  All Sequences ({sequenceGroups.length})
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 bg-[#0B0506] p-1 rounded-xl border border-[#2C181B]">
+                <button
+                  type="button"
+                  onClick={() => setStep2ViewMode("table")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono transition-all cursor-pointer ${
+                    step2ViewMode === "table"
+                      ? "bg-[#1F0C12] text-white border border-[#D6334A]/50 font-bold"
+                      : "text-[#8A8175] hover:text-white"
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  <span>Table</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStep2ViewMode("cards")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono transition-all cursor-pointer ${
+                    step2ViewMode === "cards"
+                      ? "bg-[#1F0C12] text-white border border-[#D6334A]/50 font-bold"
+                      : "text-[#8A8175] hover:text-white"
+                  }`}
+                >
+                  <LayoutList className="w-3.5 h-3.5" />
+                  <span>Cards</span>
+                </button>
+              </div>
             </div>
 
-            {/* Sequence Review Cards List */}
+            {/* Sequence Review Table / Cards List */}
             <div className="space-y-4">
               {filteredSequences.length === 0 ? (
                 <div className="p-12 text-center text-xs font-mono text-[#8A8175] bg-[#120709] rounded-2xl border border-[#2C181B] space-y-3">
                   <p className="text-base text-zinc-400">No prospect sequences match this filter.</p>
                   <p className="text-[11px] text-[#635B50]">
                     {sequenceFilter === "pending_review"
-                      ? "All caught up! Switch to Step 1 to launch a new batch of 25–50 prospects."
+                      ? "All caught up! Switch to Step 1 to launch a new batch of 10–25 prospects."
                       : sequenceFilter === "followups_due"
                       ? "Great news! There are no 4-day follow-up bumps due right now."
                       : "Run an AI Prospecting Sprint from Step 1 to discover prospects and generate pitches."}
@@ -1465,6 +1498,54 @@ export function MarketingDashboardClient() {
                     </button>
                   )}
                 </div>
+              ) : step2ViewMode === "table" ? (
+                <OutreachSequenceTable
+                  sequences={paginatedSequences}
+                  selectedKeys={selectedSeqKeys}
+                  copiedId={copiedId}
+                  sendingEmailId={sendingEmailId}
+                  onToggleSelect={handleToggleSelectKey}
+                  onToggleSelectAll={handleToggleSelectAll}
+                  onCopyText={copyText}
+                  onLaunchLinkedIn={handleLaunchLinkedIn}
+                  onSendWhatsApp={handleSendWhatsApp}
+                  onDirectSendEmail={handleDirectSendEmail}
+                  onApproveOutreach={handleApproveOutreach}
+                  onMarkSentOutreach={handleMarkSentOutreach}
+                  onMarkReplied={handleMarkReplied}
+                  onOutreachUpdated={(outreachId, updatedSubject, updatedContent, updatedEmail) => {
+                    setOutreachList((prev) =>
+                      prev.map((item) => {
+                        const matchItem = item.id === outreachId;
+                        const matchContact =
+                          updatedEmail !== undefined &&
+                          item.contact_id &&
+                          item.b2b_contacts &&
+                          item.id === outreachId;
+                        const targetContactId = prev.find((p) => p.id === outreachId)?.contact_id;
+                        const sameContact =
+                          updatedEmail !== undefined &&
+                          targetContactId &&
+                          item.contact_id === targetContactId &&
+                          item.b2b_contacts;
+                        return {
+                          ...item,
+                          ...(matchItem ? { subject: updatedSubject, message_content: updatedContent } : {}),
+                          ...(matchContact || sameContact
+                            ? {
+                                b2b_contacts: {
+                                  ...item.b2b_contacts,
+                                  email: updatedEmail || undefined,
+                                  email_status: updatedEmail ? "verified" : "missing"
+                                }
+                              }
+                            : {})
+                        };
+                      })
+                    );
+                    setBanner({ type: "ok", text: "Changes saved! Ready to send." });
+                  }}
+                />
               ) : (
                 paginatedSequences.map((seq) => (
                   <ProspectSequenceCard
