@@ -103,6 +103,9 @@ export async function POST(req: Request) {
       success: true,
       messageId: sendResult.messageId,
       sent_to: targetEmail,
+      sent_via: sendResult.sentVia,
+      from_email: sendResult.fromEmail,
+      saved_to_sent_folder: Boolean(sendResult.savedToSent),
     });
   } catch (err: any) {
     console.error("[MarketingSendAPI] Error:", err);

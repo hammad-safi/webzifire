@@ -44,11 +44,7 @@ function wrapBase64(b64: string): string {
   return b64.match(/.{1,76}/g)?.join("\r\n") || b64;
 }
 
-/**
- * Zero-dependency RFC 5321/4954 SMTP-over-TLS client supporting Gmail App Password
- * (smtp.gmail.com:465) and Hostinger SMTP (smtp.hostinger.com:465) + STARTTLS (587).
- */
-async function sendMailViaSmtp(params: {
+function buildRawMimeMessage(params: {
   fromName: string;
   fromEmail: string;
   replyTo?: string;
@@ -56,33 +52,15 @@ async function sendMailViaSmtp(params: {
   subject: string;
   html?: string;
   text?: string;
-  smtpConfig?: {
-    host?: string;
-    port?: number;
-    user?: string;
-    pass?: string;
-    secure?: boolean;
-  };
-}): Promise<{ messageId: string }> {
-  const host = params.smtpConfig?.host || process.env.SMTP_HOST || "smtp.gmail.com";
-  const port = Number(params.smtpConfig?.port || process.env.SMTP_PORT || 465);
-  const useImplicitTls =
-    params.smtpConfig?.secure !== undefined
-      ? params.smtpConfig.secure
-      : process.env.SMTP_SECURE !== undefined
-      ? process.env.SMTP_SECURE === "true"
-      : port === 465;
-  const user = params.smtpConfig?.user || process.env.SMTP_USER!;
-  const pass = params.smtpConfig?.pass || process.env.SMTP_PASS!;
-  const messageId = `<wbz-${crypto.randomBytes(12).toString("hex")}@webzifire.com>`;
-
+  messageId: string;
+}): string {
   const headers = [
     `From: ${encodeHeaderUtf8(params.fromName)} <${params.fromEmail}>`,
     params.replyTo ? `Reply-To: ${encodeHeaderUtf8(params.fromName)} <${params.replyTo}>` : "",
     `To: <${params.to}>`,
     `Subject: ${encodeHeaderUtf8(params.subject)}`,
     `Date: ${new Date().toUTCString()}`,
-    `Message-ID: ${messageId}`,
+    `Message-ID: ${params.messageId}`,
     `MIME-Version: 1.0`,
   ].filter(Boolean);
 
@@ -113,7 +91,145 @@ async function sendMailViaSmtp(params: {
     bodyPayload = wrapBase64(Buffer.from(params.text || "", "utf8").toString("base64"));
   }
 
-  const mimeMessage = [...headers, "", bodyPayload, "."].join("\r\n");
+  return [...headers, "", bodyPayload].join("\r\n");
+}
+
+/**
+ * Appends a copy of an outgoing SMTP message to the Hostinger/Titan IMAP "Sent" folder
+ * so it appears immediately inside Hostinger Webmail -> Sent.
+ * Non-fatal: times out cleanly within 3.5s without failing email delivery.
+ */
+async function appendToImapSentFolder(params: {
+  imapHost: string;
+  imapPort?: number;
+  user: string;
+  pass: string;
+  rawMime: string;
+}): Promise<boolean> {
+  const port = params.imapPort || 993;
+  const msgBytes = Buffer.from(params.rawMime + "\r\n", "utf8");
+  const escapeImapStr = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(overallTimer);
+      try {
+        socket.destroy();
+      } catch {}
+      resolve(ok);
+    };
+
+    const overallTimer = setTimeout(() => finish(false), 3800);
+    const socket = tls.connect({
+      host: params.imapHost,
+      port,
+      servername: params.imapHost,
+      rejectUnauthorized: true,
+    });
+    socket.setTimeout(3500);
+
+    let buffer = "";
+    let stage: "greeting" | "login" | "list" | "append_wait_plus" | "append_wait_ok" | "done" = "greeting";
+    let sentMailbox = "Sent";
+
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const lines = buffer.split("\r\n");
+      buffer = lines.pop() || "";
+
+      for (const line of lines) {
+        if (!line) continue;
+
+        if (stage === "greeting" && line.startsWith("* OK")) {
+          stage = "login";
+          socket.write(`A1 LOGIN "${escapeImapStr(params.user)}" "${escapeImapStr(params.pass)}"\r\n`);
+        } else if (stage === "login" && line.startsWith("A1 ")) {
+          if (!line.startsWith("A1 OK")) return finish(false);
+          stage = "list";
+          socket.write(`A2 LIST "" "*"\r\n`);
+        } else if (stage === "list") {
+          if (line.startsWith("* LIST ")) {
+            const upper = line.toUpperCase();
+            if (upper.includes("\\SENT") || /"[^"]*SENT[^"]*"$/i.test(line)) {
+              const m = line.match(/"([^"]+)"\s*$/);
+              if (m && m[1]) sentMailbox = m[1];
+            }
+          } else if (line.startsWith("A2 ")) {
+            if (!line.startsWith("A2 OK")) return finish(false);
+            stage = "append_wait_plus";
+            socket.write(`A3 APPEND "${escapeImapStr(sentMailbox)}" (\\Seen) {${msgBytes.length}}\r\n`);
+          }
+        } else if (stage === "append_wait_plus") {
+          if (line.startsWith("+")) {
+            stage = "append_wait_ok";
+            socket.write(msgBytes);
+            socket.write("\r\n");
+          } else if (line.startsWith("A3 ")) {
+            return finish(false);
+          }
+        } else if (stage === "append_wait_ok" && line.startsWith("A3 ")) {
+          const ok = line.startsWith("A3 OK");
+          stage = "done";
+          try {
+            socket.write(`A4 LOGOUT\r\n`);
+          } catch {}
+          return finish(ok);
+        }
+      }
+    });
+
+    socket.on("error", () => finish(false));
+    socket.on("timeout", () => finish(false));
+  });
+}
+
+/**
+ * Zero-dependency RFC 5321/4954 SMTP-over-TLS client supporting Gmail App Password
+ * (smtp.gmail.com:465) and Hostinger SMTP (smtp.hostinger.com:465) + STARTTLS (587).
+ */
+async function sendMailViaSmtp(params: {
+  fromName: string;
+  fromEmail: string;
+  replyTo?: string;
+  to: string;
+  subject: string;
+  html?: string;
+  text?: string;
+  smtpConfig?: {
+    host?: string;
+    port?: number;
+    user?: string;
+    pass?: string;
+    secure?: boolean;
+  };
+}): Promise<{ messageId: string; rawMime: string; hostUsed: string }> {
+  const host = params.smtpConfig?.host || process.env.SMTP_HOST || "smtp.gmail.com";
+  const port = Number(params.smtpConfig?.port || process.env.SMTP_PORT || 465);
+  const useImplicitTls =
+    params.smtpConfig?.secure !== undefined
+      ? params.smtpConfig.secure
+      : process.env.SMTP_SECURE !== undefined
+      ? process.env.SMTP_SECURE === "true"
+      : port === 465;
+  const user = params.smtpConfig?.user || process.env.SMTP_USER!;
+  const pass = params.smtpConfig?.pass || process.env.SMTP_PASS!;
+  const messageId = `<wbz-${crypto.randomBytes(12).toString("hex")}@webzifire.com>`;
+
+  const rawMime = buildRawMimeMessage({
+    fromName: params.fromName,
+    fromEmail: params.fromEmail,
+    replyTo: params.replyTo,
+    to: params.to,
+    subject: params.subject,
+    html: params.html,
+    text: params.text,
+    messageId,
+  });
+
+  const mimeMessage = `${rawMime}\r\n.`;
 
   return new Promise((resolve, reject) => {
     let socket: tls.TLSSocket | net.Socket = useImplicitTls
@@ -141,7 +257,7 @@ async function sendMailViaSmtp(params: {
       try {
         socket.end();
       } catch {}
-      resolve({ messageId });
+      resolve({ messageId, rawMime, hostUsed: host });
     };
 
     const sendLine = (line: string) => {
@@ -239,7 +355,7 @@ async function dispatchEmail(params: {
     pass?: string;
     secure?: boolean;
   };
-}): Promise<{ messageId: string; to: string }> {
+}): Promise<{ messageId: string; to: string; rawMime?: string; hostUsed?: string }> {
   const fromName = params.fromName || process.env.SMTP_FROM_NAME || "WebziFire";
   const fromEmail = params.fromEmail || process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER;
 
@@ -263,7 +379,7 @@ async function dispatchEmail(params: {
       throw new Error(`Resend API error ${res.status}: ${await res.text()}`);
     }
     const data = await res.json();
-    return { messageId: data.id || "resend-ok", to: params.to };
+    return { messageId: data.id || "resend-ok", to: params.to, hostUsed: "resend.com" };
   }
 
   const activeUser = params.smtpConfig?.user || process.env.SMTP_USER;
@@ -286,7 +402,7 @@ async function dispatchEmail(params: {
     smtpConfig: params.smtpConfig,
   });
 
-  return { messageId: res.messageId, to: params.to };
+  return { messageId: res.messageId, to: params.to, rawMime: res.rawMime, hostUsed: res.hostUsed };
 }
 
 /**
@@ -882,23 +998,36 @@ export async function sendDirectMarketingEmail(params: {
   fromName?: string;
   fromEmail?: string;
   replyTo?: string;
-}): Promise<{ success: boolean; messageId?: string; error?: string }> {
+}): Promise<{
+  success: boolean;
+  messageId?: string;
+  sentVia?: string;
+  fromEmail?: string;
+  savedToSent?: boolean;
+  error?: string;
+}> {
   try {
     const rawContent = params.content || "";
     const cleanContent = sanitizeColdEmailCopy(rawContent);
 
     // Prioritize dedicated Hostinger marketing credentials or fallback to standard SMTP
-    const host =
-      process.env.MARKETING_SMTP_HOST ||
-      (process.env.SMTP_USER?.includes("webzifire") ? "smtp.hostinger.com" : process.env.SMTP_HOST || "smtp.hostinger.com");
-    const port = Number(
-      process.env.MARKETING_SMTP_PORT ||
-      (host.includes("hostinger") ? 465 : process.env.SMTP_PORT || 465)
-    );
     const user =
       process.env.MARKETING_SMTP_USER ||
-      (process.env.SMTP_USER?.includes("webzifire") ? process.env.SMTP_USER : process.env.SMTP_USER || "inquire@webzifire.com");
+      process.env.SMTP_USER ||
+      "inquire@webzifire.com";
     const pass = process.env.MARKETING_SMTP_PASS || process.env.SMTP_PASS;
+
+    const host =
+      process.env.MARKETING_SMTP_HOST ||
+      (user.includes("webzifire")
+        ? "smtp.hostinger.com"
+        : user.includes("gmail")
+        ? "smtp.gmail.com"
+        : process.env.SMTP_HOST || "smtp.hostinger.com");
+    const port = Number(
+      process.env.MARKETING_SMTP_PORT ||
+        (host.includes("hostinger") ? 465 : process.env.SMTP_PORT || 465)
+    );
 
     const fromEmail =
       params.fromEmail ||
@@ -931,7 +1060,28 @@ ${escapeHtml(cleanContent)}
       replyTo,
       smtpConfig: user && pass ? { host, port, user, pass } : undefined,
     });
-    return { success: true, messageId: res.messageId };
+
+    // Save a copy in Hostinger Webmail's "Sent" folder via IMAP APPEND so it is visible in webmail
+    let savedToSent = false;
+    if (res.rawMime && pass && (host.includes("hostinger") || host.includes("titan"))) {
+      const imapHost =
+        process.env.MARKETING_IMAP_HOST ||
+        (host.includes("titan") ? "imap.titan.email" : "imap.hostinger.com");
+      savedToSent = await appendToImapSentFolder({
+        imapHost,
+        user,
+        pass,
+        rawMime: res.rawMime,
+      });
+    }
+
+    return {
+      success: true,
+      messageId: res.messageId,
+      sentVia: res.hostUsed || host,
+      fromEmail,
+      savedToSent,
+    };
   } catch (err: any) {
     console.error("[Mailer] Error sending marketing email:", err);
     return { success: false, error: err?.message || "Failed to dispatch email" };

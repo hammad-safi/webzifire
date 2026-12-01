@@ -415,11 +415,14 @@ export function MarketingDashboardClient() {
         throw new Error(text.slice(0, 150) || "Invalid server response");
       }
       if (!res.ok || !json.success) {
-        setBanner({ type: "err", text: json.error || "Failed to deliver email via Hostinger SMTP." });
+        setBanner({ type: "err", text: json.error || "Failed to deliver email via SMTP." });
       } else {
+        const sentHint = json.saved_to_sent_folder
+          ? " • Saved to Hostinger Sent folder"
+          : "";
         setBanner({
           type: "ok",
-          text: `Executive cold email delivered directly to ${json.sent_to || "recipient"} via Hostinger SMTP!`
+          text: `Cold email delivered to ${json.sent_to || "recipient"} via ${json.sent_via || "SMTP"} (from ${json.from_email || "inquire@webzifire.com"})${sentHint}`
         });
         await loadData();
         if (selectedCompany) handleOpenCompanyDrawer(selectedCompany);
@@ -439,6 +442,7 @@ export function MarketingDashboardClient() {
     setBulkProgress({ current: 0, total: keys.length });
     let successCount = 0;
     let failCount = 0;
+    let firstError = "";
 
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
@@ -451,10 +455,16 @@ export function MarketingDashboardClient() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ id: outreachId })
           });
-          if (res.ok) successCount++;
-          else failCount++;
-        } catch {
+          if (res.ok) {
+            successCount++;
+          } else {
+            failCount++;
+            const errJson = await res.json().catch(() => ({}));
+            if (!firstError && errJson?.error) firstError = errJson.error;
+          }
+        } catch (err: any) {
           failCount++;
+          if (!firstError && err?.message) firstError = err.message;
         }
       }
       setBulkProgress({ current: i + 1, total: keys.length });
@@ -463,8 +473,8 @@ export function MarketingDashboardClient() {
     }
 
     setBanner({
-      type: "ok",
-      text: `Bulk dispatch finished: ${successCount} emails delivered via Hostinger SMTP (${failCount} failures).`
+      type: successCount > 0 ? "ok" : "err",
+      text: `Bulk dispatch finished: ${successCount} emails delivered (${failCount} failed)${firstError ? ` — ${firstError}` : "."}`
     });
     setSelectedSeqKeys(new Set());
     setBulkSending(false);
