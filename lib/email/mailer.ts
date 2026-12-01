@@ -2,10 +2,13 @@ import tls from "tls";
 import net from "net";
 import crypto from "crypto";
 import { JournalArticleRecord, QualityReport } from "@/lib/automation/types";
+import { sanitizeColdEmailCopy } from "@/lib/marketing/spamShield";
 
 export function isSmtpConfigured(): boolean {
   return Boolean(
-    process.env.RESEND_API_KEY || (process.env.SMTP_USER && process.env.SMTP_PASS)
+    process.env.RESEND_API_KEY ||
+      (process.env.MARKETING_SMTP_USER && process.env.MARKETING_SMTP_PASS) ||
+      (process.env.SMTP_USER && process.env.SMTP_PASS)
   );
 }
 
@@ -48,33 +51,69 @@ function wrapBase64(b64: string): string {
 async function sendMailViaSmtp(params: {
   fromName: string;
   fromEmail: string;
+  replyTo?: string;
   to: string;
   subject: string;
-  html: string;
+  html?: string;
+  text?: string;
+  smtpConfig?: {
+    host?: string;
+    port?: number;
+    user?: string;
+    pass?: string;
+    secure?: boolean;
+  };
 }): Promise<{ messageId: string }> {
-  const host = process.env.SMTP_HOST || "smtp.gmail.com";
-  const port = Number(process.env.SMTP_PORT || 465);
+  const host = params.smtpConfig?.host || process.env.SMTP_HOST || "smtp.gmail.com";
+  const port = Number(params.smtpConfig?.port || process.env.SMTP_PORT || 465);
   const useImplicitTls =
-    process.env.SMTP_SECURE !== undefined
+    params.smtpConfig?.secure !== undefined
+      ? params.smtpConfig.secure
+      : process.env.SMTP_SECURE !== undefined
       ? process.env.SMTP_SECURE === "true"
       : port === 465;
-  const user = process.env.SMTP_USER!;
-  const pass = process.env.SMTP_PASS!;
+  const user = params.smtpConfig?.user || process.env.SMTP_USER!;
+  const pass = params.smtpConfig?.pass || process.env.SMTP_PASS!;
   const messageId = `<wbz-${crypto.randomBytes(12).toString("hex")}@webzifire.com>`;
 
-  const mimeMessage = [
+  const headers = [
     `From: ${encodeHeaderUtf8(params.fromName)} <${params.fromEmail}>`,
+    params.replyTo ? `Reply-To: ${encodeHeaderUtf8(params.fromName)} <${params.replyTo}>` : "",
     `To: <${params.to}>`,
     `Subject: ${encodeHeaderUtf8(params.subject)}`,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: ${messageId}`,
     `MIME-Version: 1.0`,
-    `Content-Type: text/html; charset=UTF-8`,
-    `Content-Transfer-Encoding: base64`,
-    ``,
-    wrapBase64(Buffer.from(params.html, "utf8").toString("base64")),
-    `.`,
-  ].join("\r\n");
+  ].filter(Boolean);
+
+  let bodyPayload = "";
+  if (params.text && params.html) {
+    const boundary = `----=_Part_${crypto.randomBytes(8).toString("hex")}`;
+    headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+    bodyPayload = [
+      `--${boundary}`,
+      `Content-Type: text/plain; charset=UTF-8`,
+      `Content-Transfer-Encoding: base64`,
+      ``,
+      wrapBase64(Buffer.from(params.text, "utf8").toString("base64")),
+      `--${boundary}`,
+      `Content-Type: text/html; charset=UTF-8`,
+      `Content-Transfer-Encoding: base64`,
+      ``,
+      wrapBase64(Buffer.from(params.html, "utf8").toString("base64")),
+      `--${boundary}--`,
+    ].join("\r\n");
+  } else if (params.html) {
+    headers.push(`Content-Type: text/html; charset=UTF-8`);
+    headers.push(`Content-Transfer-Encoding: base64`);
+    bodyPayload = wrapBase64(Buffer.from(params.html, "utf8").toString("base64"));
+  } else {
+    headers.push(`Content-Type: text/plain; charset=UTF-8`);
+    headers.push(`Content-Transfer-Encoding: base64`);
+    bodyPayload = wrapBase64(Buffer.from(params.text || "", "utf8").toString("base64"));
+  }
+
+  const mimeMessage = [...headers, "", bodyPayload, "."].join("\r\n");
 
   return new Promise((resolve, reject) => {
     let socket: tls.TLSSocket | net.Socket = useImplicitTls
@@ -188,15 +227,24 @@ async function sendMailViaSmtp(params: {
 async function dispatchEmail(params: {
   to: string;
   subject: string;
-  html: string;
+  html?: string;
+  text?: string;
   fromName?: string;
   fromEmail?: string;
+  replyTo?: string;
+  smtpConfig?: {
+    host?: string;
+    port?: number;
+    user?: string;
+    pass?: string;
+    secure?: boolean;
+  };
 }): Promise<{ messageId: string; to: string }> {
   const fromName = params.fromName || process.env.SMTP_FROM_NAME || "WebziFire";
   const fromEmail = params.fromEmail || process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER;
 
   // Optional Resend HTTPS transport if RESEND_API_KEY is configured
-  if (process.env.RESEND_API_KEY && !process.env.SMTP_PASS) {
+  if (process.env.RESEND_API_KEY && !process.env.SMTP_PASS && !params.smtpConfig?.pass) {
     const resendFrom = fromEmail || "onboarding@resend.dev";
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -208,7 +256,7 @@ async function dispatchEmail(params: {
         from: `${fromName} <${resendFrom}>`,
         to: [params.to],
         subject: params.subject,
-        html: params.html,
+        html: params.html || `<p>${escapeHtml(params.text || "")}</p>`,
       }),
     });
     if (!res.ok) {
@@ -218,7 +266,10 @@ async function dispatchEmail(params: {
     return { messageId: data.id || "resend-ok", to: params.to };
   }
 
-  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
+  const activeUser = params.smtpConfig?.user || process.env.SMTP_USER;
+  const activePass = params.smtpConfig?.pass || process.env.SMTP_PASS;
+
+  if (!activeUser || !activePass) {
     throw new Error(
       "SMTP credentials not configured. Set SMTP_USER and SMTP_PASS (Gmail App Password or Hostinger SMTP) in .env.local."
     );
@@ -226,10 +277,13 @@ async function dispatchEmail(params: {
 
   const res = await sendMailViaSmtp({
     fromName,
-    fromEmail: fromEmail || process.env.SMTP_USER,
+    fromEmail: fromEmail || activeUser,
+    replyTo: params.replyTo,
     to: params.to,
     subject: params.subject,
     html: params.html,
+    text: params.text,
+    smtpConfig: params.smtpConfig,
   });
 
   return { messageId: res.messageId, to: params.to };
@@ -827,29 +881,55 @@ export async function sendDirectMarketingEmail(params: {
   content: string;
   fromName?: string;
   fromEmail?: string;
+  replyTo?: string;
 }): Promise<{ success: boolean; messageId?: string; error?: string }> {
   try {
-    const html = `
-<!DOCTYPE html>
+    const rawContent = params.content || "";
+    const cleanContent = sanitizeColdEmailCopy(rawContent);
+
+    // Prioritize dedicated Hostinger marketing credentials or fallback to standard SMTP
+    const host =
+      process.env.MARKETING_SMTP_HOST ||
+      (process.env.SMTP_USER?.includes("webzifire") ? "smtp.hostinger.com" : process.env.SMTP_HOST || "smtp.hostinger.com");
+    const port = Number(
+      process.env.MARKETING_SMTP_PORT ||
+      (host.includes("hostinger") ? 465 : process.env.SMTP_PORT || 465)
+    );
+    const user =
+      process.env.MARKETING_SMTP_USER ||
+      (process.env.SMTP_USER?.includes("webzifire") ? process.env.SMTP_USER : process.env.SMTP_USER || "inquire@webzifire.com");
+    const pass = process.env.MARKETING_SMTP_PASS || process.env.SMTP_PASS;
+
+    const fromEmail =
+      params.fromEmail ||
+      process.env.MARKETING_FROM_EMAIL ||
+      (user && user.includes("@") ? user : "inquire@webzifire.com");
+    const fromName = params.fromName || process.env.MARKETING_FROM_NAME || "Hammad Khan | WebziFire";
+    const replyTo = params.replyTo || "inquire@webzifire.com";
+
+    // Clean, natural executive HTML layout for primary inbox placement
+    const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <title>${escapeHtml(params.subject)}</title>
 </head>
-<body style="margin:0;padding:16px;background-color:#ffffff;color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.65;">
-  <div style="max-width:600px;margin:0 auto;white-space:pre-wrap;">
-${escapeHtml(params.content)}
+<body style="margin:0;padding:20px;background-color:#ffffff;color:#1e1e1e;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.65;">
+  <div style="max-width:620px;white-space:pre-wrap;">
+${escapeHtml(cleanContent)}
   </div>
 </body>
-</html>
-`;
+</html>`;
 
     const res = await dispatchEmail({
       to: params.to,
       subject: params.subject,
+      text: cleanContent,
       html,
-      fromName: params.fromName || process.env.MARKETING_FROM_NAME || "WebziFire",
-      fromEmail: params.fromEmail || process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER,
+      fromName,
+      fromEmail,
+      replyTo,
+      smtpConfig: user && pass ? { host, port, user, pass } : undefined,
     });
     return { success: true, messageId: res.messageId };
   } catch (err: any) {

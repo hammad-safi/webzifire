@@ -1,6 +1,6 @@
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { normalizeDomain } from "./verifier";
-import { findTargetCompanies, DiscoveredCompanyCandidate } from "./agents/companyFinder";
+import { findTargetCompanies, DiscoveredCompanyCandidate, ProspectingPreset } from "./agents/companyFinder";
 import { researchCompany, CompanyResearchResult } from "./agents/researchAgent";
 import { qualifyCompany, QualificationResult } from "./agents/qualificationAgent";
 import { findDecisionMakers, DecisionMakerCandidate } from "./agents/decisionMakerAgent";
@@ -28,7 +28,8 @@ export interface SprintResult {
 
 export async function runProspectingSprint(
   campaignId?: string,
-  batchLimit: number = 2
+  batchLimit: number = 10,
+  preset: ProspectingPreset = "general"
 ): Promise<SprintResult> {
   const supabase = getSupabaseAdmin();
   const errors: string[] = [];
@@ -102,162 +103,185 @@ export async function runProspectingSprint(
   const candidates: DiscoveredCompanyCandidate[] = await findTargetCompanies(
     campaign,
     existingDomains,
-    batchLimit
+    { limit: batchLimit, preset }
   );
+
+  if (candidates.length === 0) {
+    return {
+      success: false,
+      campaign_id: campaignId,
+      companies_evaluated: 0,
+      companies_qualified: 0,
+      contacts_created: 0,
+      opportunities_created: 0,
+      outreach_drafts_created: 0,
+      errors: [
+        "All candidate companies for this preset are already present in your database. Switch presets (e.g. from AppSumo SaaS to E-Commerce or Real Estate) or delete previously rejected test leads to discover fresh companies."
+      ],
+      processed_companies: []
+    };
+  }
 
   let qualifiedCount = 0;
   let totalContactsCreated = 0;
   let totalOpportunitiesCreated = 0;
   let totalOutreachCreated = 0;
 
-  for (const candidate of candidates) {
-    try {
-      const domain = normalizeDomain(candidate.website_url || candidate.domain);
-      if (!domain || existingDomains.has(domain)) {
-        continue;
-      }
+  async function processOneCandidate(candidate: DiscoveredCompanyCandidate) {
+    const domain = normalizeDomain(candidate.website_url || candidate.domain);
+    if (!domain || existingDomains.has(domain)) {
+      return;
+    }
 
-      // 2. Conduct Deep Research
-      const research: CompanyResearchResult = await researchCompany(candidate);
+    // 2. Conduct Deep Research
+    const research: CompanyResearchResult = await researchCompany(candidate);
 
-      // 3. Qualify with ICP Score
-      const qualification: QualificationResult = await qualifyCompany(candidate, research, campaign);
+    // 3, 5 & 6. Parallel Intelligence: Qualify, Identify Decision-Makers & Detect Opportunities concurrently
+    const [qualification, decisionMakers, opps] = await Promise.all([
+      qualifyCompany(candidate, research, campaign),
+      findDecisionMakers(candidate, research),
+      detectCompanyOpportunities(candidate, research, "")
+    ]);
 
-      // 4. Persist Company
-      const companyPayload = {
-        campaign_id: campaignId || null,
-        name: candidate.name,
-        domain: domain,
-        website_url: candidate.website_url,
-        country: candidate.country || "United States",
-        city: candidate.city || null,
-        industry: candidate.industry || "Technology",
-        company_size: candidate.company_size || "11-50 employees",
-        company_type: candidate.company_type || "SaaS",
-        linkedin_url: research.linkedin_url || null,
-        official_email: research.official_email || null,
-        phone: research.phone || null,
-        description: research.description || candidate.discovery_reason,
-        products: research.products || [],
-        services: research.services || [],
-        tech_stack: research.tech_stack || [],
-        research_summary: {
-          business_model: research.business_model,
-          team_size_estimate: research.team_size_estimate
-        },
-        potential_needs: research.potential_needs || [],
-        growth_signals: research.growth_signals || [],
-        lead_score: qualification.lead_score,
-        lead_priority: qualification.lead_priority,
-        score_rationale: qualification.score_rationale,
-        confidence_score: qualification.confidence_score,
-        pipeline_stage: "qualified",
-        source: "AI Discovery Engine",
-        last_researched_at: new Date().toISOString()
+    // 4. Persist Company
+    const companyPayload = {
+      campaign_id: campaignId || null,
+      name: candidate.name,
+      domain: domain,
+      website_url: candidate.website_url,
+      country: candidate.country || "United States",
+      city: candidate.city || null,
+      industry: candidate.industry || "Technology",
+      company_size: candidate.company_size || "11-50 employees",
+      company_type: candidate.company_type || "SaaS",
+      linkedin_url: research.linkedin_url || null,
+      official_email: research.official_email || null,
+      phone: research.phone || null,
+      description: research.description || candidate.discovery_reason,
+      products: research.products || [],
+      services: research.services || [],
+      tech_stack: research.tech_stack || [],
+      research_summary: {
+        business_model: research.business_model,
+        team_size_estimate: research.team_size_estimate
+      },
+      potential_needs: research.potential_needs || [],
+      growth_signals: research.growth_signals || [],
+      lead_score: qualification.lead_score,
+      lead_priority: qualification.lead_priority,
+      score_rationale: qualification.score_rationale,
+      confidence_score: qualification.confidence_score,
+      pipeline_stage: "qualified",
+      source: `AI Discovery Engine (${preset})`,
+      last_researched_at: new Date().toISOString()
+    };
+
+    const { data: insertedCompany, error: compInsertError } = await supabase
+      .from("b2b_companies")
+      .insert(companyPayload)
+      .select("*")
+      .single();
+
+    if (compInsertError || !insertedCompany) {
+      errors.push(`Failed to insert company ${candidate.name}: ${compInsertError?.message}`);
+      return;
+    }
+
+    existingDomains.add(domain);
+
+    processedCompanies.push({
+      name: insertedCompany.name,
+      domain: domain,
+      score: insertedCompany.lead_score,
+      priority: insertedCompany.lead_priority
+    });
+
+    // 5. Persist Decision-Makers
+    const createdContacts: B2BContact[] = [];
+    for (const dm of decisionMakers) {
+      const contactPayload = {
+        company_id: insertedCompany.id,
+        full_name: dm.full_name,
+        job_title: dm.job_title,
+        department: dm.department,
+        linkedin_url: dm.linkedin_url || null,
+        email: dm.email || null,
+        email_status: dm.email_status || "unverified",
+        is_decision_maker: dm.is_decision_maker ?? true,
+        relevance_score: dm.relevance_score || 85,
+        selection_reason: dm.selection_reason,
+        source_url: dm.source_url || candidate.website_url
       };
 
-      const { data: insertedCompany, error: compInsertError } = await supabase
-        .from("b2b_companies")
-        .insert(companyPayload)
+      const { data: contactRow } = await supabase
+        .from("b2b_contacts")
+        .insert(contactPayload)
         .select("*")
         .single();
 
-      if (compInsertError || !insertedCompany) {
-        errors.push(`Failed to insert company ${candidate.name}: ${compInsertError?.message}`);
-        continue;
+      if (contactRow) {
+        createdContacts.push(contactRow);
+        totalContactsCreated++;
       }
+    }
 
-      existingDomains.add(domain);
+    // 6. Persist Opportunities
+    const createdOpps: B2BOpportunity[] = [];
+    for (const opp of opps) {
+      const { data: oppRow } = await supabase
+        .from("b2b_opportunities")
+        .insert({ ...opp, company_id: insertedCompany.id })
+        .select("*")
+        .single();
 
-      processedCompanies.push({
-        name: insertedCompany.name,
-        domain: domain,
-        score: insertedCompany.lead_score,
-        priority: insertedCompany.lead_priority
-      });
+      if (oppRow) {
+        createdOpps.push(oppRow);
+        totalOpportunitiesCreated++;
+      }
+    }
 
-      // 5. Decision-Maker Intelligence
-      const decisionMakers: DecisionMakerCandidate[] = await findDecisionMakers(candidate, research);
-      const createdContacts: B2BContact[] = [];
+    // 7. Personalized Outreach Generation (STRICTLY DRAFTS)
+    if (createdContacts.length > 0) {
+      const primaryContact = createdContacts[0];
+      const primaryOpp = createdOpps[0];
 
-      for (const dm of decisionMakers) {
-        const contactPayload = {
-          company_id: insertedCompany.id,
-          full_name: dm.full_name,
-          job_title: dm.job_title,
-          department: dm.department,
-          linkedin_url: dm.linkedin_url || null,
-          email: dm.email || null,
-          email_status: dm.email_status || "unverified",
-          is_decision_maker: dm.is_decision_maker ?? true,
-          relevance_score: dm.relevance_score || 85,
-          selection_reason: dm.selection_reason,
-          source_url: dm.source_url || candidate.website_url
-        };
+      const outreachDrafts = await generateProspectOutreach(
+        candidate,
+        research,
+        primaryContact,
+        primaryOpp,
+        insertedCompany.id,
+        {
+          meetingBookingUrl: campaign.meeting_booking_url || "https://cal.com/webzifire",
+          includeMeetingLink: campaign.include_meeting_link !== false
+        }
+      );
 
-        const { data: contactRow } = await supabase
-          .from("b2b_contacts")
-          .insert(contactPayload)
-          .select("*")
-          .single();
+      for (const draft of outreachDrafts) {
+        const { error: draftError } = await supabase
+          .from("b2b_outreach")
+          .insert(draft);
 
-        if (contactRow) {
-          createdContacts.push(contactRow);
-          totalContactsCreated++;
+        if (!draftError) {
+          totalOutreachCreated++;
         }
       }
+    }
 
-      // 6. Opportunity Detection
-      const opps = await detectCompanyOpportunities(candidate, research, insertedCompany.id);
-      const createdOpps: B2BOpportunity[] = [];
+    if (qualification.lead_score >= (campaign.min_lead_score || 50)) {
+      qualifiedCount++;
+    }
+  }
 
-      for (const opp of opps) {
-        const { data: oppRow } = await supabase
-          .from("b2b_opportunities")
-          .insert(opp)
-          .select("*")
-          .single();
-
-        if (oppRow) {
-          createdOpps.push(oppRow);
-          totalOpportunitiesCreated++;
-        }
+  // Chunk processing: Process 3 candidates concurrently for high-speed batch execution
+  const CONCURRENCY_CHUNK_SIZE = 3;
+  for (let i = 0; i < candidates.length; i += CONCURRENCY_CHUNK_SIZE) {
+    const chunk = candidates.slice(i, i + CONCURRENCY_CHUNK_SIZE);
+    const results = await Promise.allSettled(chunk.map((c) => processOneCandidate(c)));
+    for (const res of results) {
+      if (res.status === "rejected") {
+        errors.push(res.reason?.message || "Chunk processing error");
       }
-
-      // 7. Personalized Outreach Generation (STRICTLY DRAFTS)
-      if (createdContacts.length > 0) {
-        const primaryContact = createdContacts[0];
-        const primaryOpp = createdOpps[0];
-
-        const outreachDrafts = await generateProspectOutreach(
-          candidate,
-          research,
-          primaryContact,
-          primaryOpp,
-          insertedCompany.id,
-          {
-            meetingBookingUrl: campaign.meeting_booking_url || "https://cal.com/webzifire",
-            includeMeetingLink: campaign.include_meeting_link !== false
-          }
-        );
-
-        for (const draft of outreachDrafts) {
-          const { error: draftError } = await supabase
-            .from("b2b_outreach")
-            .insert(draft);
-
-          if (!draftError) {
-            totalOutreachCreated++;
-          }
-        }
-      }
-
-      if (qualification.lead_score >= (campaign.min_lead_score || 50)) {
-        qualifiedCount++;
-      }
-    } catch (err: any) {
-      console.error(`[Orchestrator] Error processing candidate ${candidate.name}:`, err);
-      errors.push(`Candidate ${candidate.name}: ${err?.message || "processing failed"}`);
     }
   }
 

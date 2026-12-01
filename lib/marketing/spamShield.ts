@@ -176,3 +176,43 @@ export function auditEmailSpamShield(
     recommendations
   };
 }
+
+/**
+ * Sanitizes draft cold email copy to maximize inbox deliverability:
+ * - Replaces aggressive sales buzzwords with consultative executive tone
+ * - Strips consecutive exclamation marks and shouty caps
+ * - Ensures a polite, compliant opt-out footer
+ */
+export function sanitizeColdEmailCopy(bodyText: string): string {
+  if (!bodyText) return "";
+
+  let cleaned = bodyText;
+
+  // Replace high-risk marketing phrases
+  const replacements: Array<[RegExp, string]> = [
+    [/\b100% free\b/gi, "complimentary"],
+    [/\bguaranteed\b/gi, "demonstrated"],
+    [/\bact now\b/gi, "at your convenience"],
+    [/\burgent\b/gi, "time-sensitive"],
+    [/\bclick here\b/gi, "view here"],
+    [/\bexclusive deal\b/gi, "custom engagement"],
+    [/\bcheap\b/gi, "cost-effective"],
+    [/\blowest price\b/gi, "competitive pricing"],
+    [/\bsave big\b/gi, "optimize resources"],
+    [/!{2,}/g, "."],
+    [/\?{2,}/g, "?"],
+    [/(\$|\€|\£){2,}/g, "$"],
+  ];
+
+  for (const [pattern, replacement] of replacements) {
+    cleaned = cleaned.replace(pattern, replacement);
+  }
+
+  // Ensure opt-out footer exists if missing
+  const hasOptOut = /opt[-\s]?out|unsubscribe|remove yourself|not interested/i.test(cleaned);
+  if (!hasOptOut) {
+    cleaned = cleaned.trim() + "\n\nPS: If you're not the right person or this isn't on your roadmap, just reply 'opt-out' and I won't reach out again.";
+  }
+
+  return cleaned;
+}

@@ -19,13 +19,20 @@ import {
   Clock,
   Layers,
   Flame,
-  Mail
+  Mail,
+  ShieldCheck,
+  Zap,
+  Globe,
+  Sliders,
+  CheckSquare,
+  Square
 } from "lucide-react";
 import { AdminNavHeader } from "../AdminNavHeader";
 import { CompanyDrawer } from "./CompanyDrawer";
 import { PipelineKanban } from "./PipelineKanban";
 import { ProspectSequenceCard, ProspectSequenceGroup } from "./ProspectSequenceCard";
 import { matchPortfolioProof, PORTFOLIO_PROJECTS } from "@/lib/marketing/portfolioMatcher";
+import { sanitizeColdEmailCopy } from "@/lib/marketing/spamShield";
 import {
   CompanyRecord,
   ContactRecord,
@@ -34,6 +41,7 @@ import {
   MarketingTelemetryResponse,
   CampaignRecord
 } from "@/lib/marketing/types";
+import { ProspectingPreset } from "@/lib/marketing/agents/companyFinder";
 
 interface InfiniteScrollSentinelProps {
   hasMore: boolean;
@@ -103,9 +111,23 @@ function InfiniteScrollSentinel({
 }
 
 export function MarketingDashboardClient() {
-  const [activeTab, setActiveTab] = useState<
-    "overview" | "companies" | "contacts" | "opportunities" | "kanban" | "outreach" | "settings"
+  // Intuitive 3-Step Mode + Advanced Explorer
+  const [activeStepTab, setActiveStepTab] = useState<
+    "step1_target" | "step2_review" | "step3_pipeline" | "advanced"
+  >("step1_target");
+
+  const [advancedSubTab, setAdvancedSubTab] = useState<
+    "overview" | "companies" | "contacts" | "opportunities" | "settings"
   >("overview");
+
+  // Step 1: Batch Configuration State
+  const [targetPreset, setTargetPreset] = useState<ProspectingPreset>("appsumo_saas");
+  const [batchLimit, setBatchLimit] = useState<number>(25);
+
+  // Step 2: Bulk Selection State
+  const [selectedSeqKeys, setSelectedSeqKeys] = useState<Set<string>>(new Set());
+  const [bulkSending, setBulkSending] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number } | null>(null);
 
   // Telemetry & Data states
   const [telemetry, setTelemetry] = useState<MarketingTelemetryResponse | null>(null);
@@ -119,8 +141,9 @@ export function MarketingDashboardClient() {
   const [searchTerm, setSearchTerm] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [countryFilter, setCountryFilter] = useState("all");
-  const [outreachStatusFilter, setOutreachStatusFilter] = useState("all");
-  const [sequenceFilter, setSequenceFilter] = useState<"all" | "followups_due" | "pending_review" | "active" | "replied">("all");
+  const [sequenceFilter, setSequenceFilter] = useState<
+    "all" | "followups_due" | "pending_review" | "active" | "replied"
+  >("pending_review");
 
   // Selection & Drawer states
   const [selectedCompany, setSelectedCompany] = useState<CompanyRecord | null>(null);
@@ -132,6 +155,7 @@ export function MarketingDashboardClient() {
   // Loading states
   const [loading, setLoading] = useState(true);
   const [runningSprint, setRunningSprint] = useState(false);
+  const [sprintStatusText, setSprintStatusText] = useState<string>("");
   const [sendingEmailId, setSendingEmailId] = useState<string | null>(null);
   const [sendingDigest, setSendingDigest] = useState(false);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -233,36 +257,96 @@ export function MarketingDashboardClient() {
     }
   };
 
-  // Run On-Demand Prospecting Sprint
+  // Run Scaled On-Demand Prospecting Sprint (Auto-chunked to stay under Vercel serverless execution bounds)
   const handleRunSprint = async () => {
     setRunningSprint(true);
     setBanner(null);
-    try {
-      const res = await fetch("/api/admin/marketing/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ batch_limit: 2 })
-      });
-      const json = await res.json();
+    setSprintStatusText(`Initializing AI sprint for ${batchLimit} targets...`);
 
-      if (!res.ok || !json.success) {
-        setBanner({ type: "err", text: json.error || "Failed running prospecting sprint." });
-      } else {
+    try {
+      const totalToRun = batchLimit;
+      const chunkSize = 6; // Safe chunk size per HTTP request (~4-6s)
+      const runs = Math.ceil(totalToRun / chunkSize);
+
+      let totalEvaluated = 0;
+      let totalQualified = 0;
+      let totalContacts = 0;
+      let totalOutreach = 0;
+      let lastErrors: string[] = [];
+
+      for (let runIdx = 0; runIdx < runs; runIdx++) {
+        const remaining = totalToRun - totalEvaluated;
+        if (remaining <= 0) break;
+        const currentLimit = Math.min(chunkSize, remaining);
+
+        setSprintStatusText(
+          runs > 1
+            ? `Batch ${runIdx + 1} of ${runs}: Hunting ${currentLimit} targets (${totalEvaluated} found so far)...`
+            : `Hunting & evaluating ${currentLimit} targets in parallel...`
+        );
+
+        const res = await fetch("/api/admin/marketing/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ batch_limit: currentLimit, preset: targetPreset })
+        });
+
+        // Safely inspect response text to prevent "Unexpected token 'A', An error occurred..." HTML parse crashes
+        const text = await res.text();
+        let json: any = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          if (res.status === 504 || text.includes("An error occurred") || text.includes("FUNCTION_INVOCATION_TIMEOUT")) {
+            throw new Error("Server timeout (504): The batch size exceeded Vercel's function execution limit (10s). Any leads discovered in previous chunks were preserved.");
+          }
+          throw new Error(`Server returned HTTP ${res.status}: ${text.slice(0, 150)}`);
+        }
+
+        if (!res.ok || !json.success) {
+          const errMsg = json?.error || "Failed running prospecting sprint.";
+          lastErrors.push(errMsg);
+          break;
+        }
+
         const r = json.result;
+        totalEvaluated += r.companies_evaluated;
+        totalQualified += r.companies_qualified;
+        totalContacts += r.contacts_created;
+        totalOutreach += r.outreach_drafts_created;
+
+        // If no new unique candidates were returned in this chunk, avoid endless loops
+        if (r.companies_evaluated === 0) {
+          break;
+        }
+
+        // Small pause between chunks
+        if (runIdx < runs - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+      }
+
+      if (totalEvaluated > 0) {
         setBanner({
           type: "ok",
-          text: `AI Sprint completed! Discovered ${r.companies_evaluated} targets, qualified ${r.companies_qualified} leads, identified ${r.contacts_created} contacts, and drafted ${r.outreach_drafts_created} personalized outreach messages.`
+          text: `🎉 AI Sprint Completed! Hunted ${totalEvaluated} targets, qualified ${totalQualified} high-fit leads, identified ${totalContacts} decision-makers, and drafted ${totalOutreach} personalized outreach emails.`
         });
         await loadData();
+        setActiveStepTab("step2_review");
+        setSequenceFilter("pending_review");
+      } else if (lastErrors.length > 0) {
+        setBanner({ type: "err", text: lastErrors.join("; ") });
       }
     } catch (err: any) {
+      console.error("[MarketingDashboard] Sprint error:", err);
       setBanner({ type: "err", text: `Sprint error: ${err?.message || "Unknown error"}` });
     } finally {
       setRunningSprint(false);
+      setSprintStatusText("");
     }
   };
 
-  // Direct Email Sending via SMTP
+  // Direct Email Sending via Hostinger SMTP
   const handleDirectSendEmail = async (outreachId: string) => {
     setSendingEmailId(outreachId);
     try {
@@ -271,11 +355,20 @@ export function MarketingDashboardClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: outreachId })
       });
-      const json = await res.json();
+      const text = await res.text();
+      let json: any = {};
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw new Error(text.slice(0, 150) || "Invalid server response");
+      }
       if (!res.ok || !json.success) {
-        setBanner({ type: "err", text: json.error || "Failed to deliver email via SMTP." });
+        setBanner({ type: "err", text: json.error || "Failed to deliver email via Hostinger SMTP." });
       } else {
-        setBanner({ type: "ok", text: `Cold email delivered successfully to ${json.sent_to} via SMTP!` });
+        setBanner({
+          type: "ok",
+          text: `Executive cold email delivered directly to ${json.sent_to || "recipient"} via Hostinger SMTP!`
+        });
         await loadData();
         if (selectedCompany) handleOpenCompanyDrawer(selectedCompany);
       }
@@ -286,7 +379,48 @@ export function MarketingDashboardClient() {
     }
   };
 
-  // Launch on LinkedIn (Option A: 1-click clipboard + open profile)
+  // Bulk Send Selected Sequences
+  const handleBulkSend = async () => {
+    if (selectedSeqKeys.size === 0) return;
+    setBulkSending(true);
+    const keys = Array.from(selectedSeqKeys);
+    setBulkProgress({ current: 0, total: keys.length });
+    let successCount = 0;
+    let failCount = 0;
+
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const grp = sequenceGroups.find((g) => g.key === key);
+      const outreachId = grp?.initialEmail?.id;
+      if (outreachId && grp?.initialEmail?.status !== "sent") {
+        try {
+          const res = await fetch("/api/admin/marketing/outreach/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: outreachId })
+          });
+          if (res.ok) successCount++;
+          else failCount++;
+        } catch {
+          failCount++;
+        }
+      }
+      setBulkProgress({ current: i + 1, total: keys.length });
+      // 400ms pause to keep Hostinger SMTP connection safe
+      await new Promise((r) => setTimeout(r, 400));
+    }
+
+    setBanner({
+      type: "ok",
+      text: `Bulk dispatch finished: ${successCount} emails delivered via Hostinger SMTP (${failCount} failures).`
+    });
+    setSelectedSeqKeys(new Set());
+    setBulkSending(false);
+    setBulkProgress(null);
+    await loadData();
+  };
+
+  // Launch on LinkedIn
   const handleLaunchLinkedIn = (msg: OutreachRecord) => {
     copyText(msg.message_content, msg.id);
     const linkedinUrl = msg.b2b_contacts?.linkedin_url;
@@ -294,13 +428,29 @@ export function MarketingDashboardClient() {
       window.open(linkedinUrl, "_blank");
     } else {
       window.open(
-        `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(msg.b2b_contacts?.full_name || "")}`,
+        `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(
+          msg.b2b_contacts?.full_name || ""
+        )}`,
         "_blank"
       );
     }
     setBanner({
       type: "ok",
-      text: "LinkedIn connection draft copied to clipboard! Profile opened in new tab—paste and connect safely."
+      text: "LinkedIn connection note copied! Profile opened in new tab—paste and connect safely."
+    });
+  };
+
+  // Send via WhatsApp Web
+  const handleSendWhatsApp = (contactName: string, phone: string | undefined, message: string) => {
+    const cleanPhone = (phone || "").replace(/[^0-9]/g, "");
+    const encoded = encodeURIComponent(message);
+    const url = cleanPhone
+      ? `https://wa.me/${cleanPhone}?text=${encoded}`
+      : `https://wa.me/?text=${encoded}`;
+    window.open(url, "_blank");
+    setBanner({
+      type: "ok",
+      text: `Opened WhatsApp Web with outreach message for ${contactName}!`
     });
   };
 
@@ -365,7 +515,7 @@ export function MarketingDashboardClient() {
     }
   };
 
-  // Idea 6: Send Daily Morning Founder Digest
+  // Send Daily Morning Founder Digest
   const handleSendDailyDigest = async () => {
     try {
       setSendingDigest(true);
@@ -383,7 +533,7 @@ export function MarketingDashboardClient() {
       } else if (res.ok && !data.emailSent) {
         setBanner({
           type: "ok",
-          text: "Daily Digest generated successfully. (Configure SMTP in .env.local to deliver directly to your phone/inbox)."
+          text: "Daily Digest generated. (Configure SMTP in .env.local to deliver directly to your phone/inbox)."
         });
       } else {
         setBanner({ type: "err", text: data.error || "Failed to dispatch digest" });
@@ -395,7 +545,7 @@ export function MarketingDashboardClient() {
     }
   };
 
-  // Sequence Box Grouping (Idea 1 & 2: Group by prospect and calculate 4-day follow-up alarm)
+  // Sequence Box Grouping
   const sequenceGroups = useMemo(() => {
     const groupsMap = new Map<string, ProspectSequenceGroup>();
 
@@ -405,7 +555,6 @@ export function MarketingDashboardClient() {
       const key = msg.contact_id || msg.company_id;
 
       if (!groupsMap.has(key)) {
-        // Idea 3: Smart Portfolio Matching (Real Production Proof)
         const matched = matchPortfolioProof(
           (company as any)?.industry || "",
           (company as any)?.description || "",
@@ -447,7 +596,6 @@ export function MarketingDashboardClient() {
 
     const list = Array.from(groupsMap.values());
 
-    // Calculate follow-up alarms & sequence statuses
     list.forEach((grp) => {
       if (grp.initialEmail?.status === "replied" || grp.followUpEmail?.status === "replied") {
         grp.sequenceStatus = "replied";
@@ -477,7 +625,14 @@ export function MarketingDashboardClient() {
     return sequenceGroups.filter((s) => s.hasFollowUpDue).length;
   }, [sequenceGroups]);
 
-  // Filtered sequence groups based on user filter
+  // Count pending review
+  const pendingReviewCount = useMemo(() => {
+    return sequenceGroups.filter(
+      (s) => s.initialEmail?.status === "draft" || s.linkedinMessage?.status === "draft"
+    ).length;
+  }, [sequenceGroups]);
+
+  // Filtered sequence groups
   const filteredSequences = useMemo(() => {
     return sequenceGroups.filter((grp) => {
       if (sequenceFilter === "followups_due") return grp.hasFollowUpDue;
@@ -489,6 +644,24 @@ export function MarketingDashboardClient() {
       return true;
     });
   }, [sequenceGroups, sequenceFilter]);
+
+  // Multi-select helpers
+  const handleToggleSelectAll = () => {
+    if (selectedSeqKeys.size === filteredSequences.length) {
+      setSelectedSeqKeys(new Set());
+    } else {
+      setSelectedSeqKeys(new Set(filteredSequences.map((s) => s.key)));
+    }
+  };
+
+  const handleToggleSelectKey = (key: string) => {
+    setSelectedSeqKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   // Update Company Status / Stage
   const handleUpdateCompanyStatus = async (companyId: string, newStatus: string) => {
@@ -534,25 +707,18 @@ export function MarketingDashboardClient() {
     return matchesSearch && matchesPriority && matchesCountry;
   });
 
-  // Filtered Outreach
-  const filteredOutreach = outreachList.filter((o: OutreachRecord) => {
-    if (outreachStatusFilter === "all") return true;
-    return o.status === outreachStatusFilter;
-  });
-
-  // Optimized Progressive Infinite Scroll Pagination (Batch Loading)
+  // Pagination Limits
   const [companiesLimit, setCompaniesLimit] = useState(15);
   const [contactsLimit, setContactsLimit] = useState(15);
   const [opportunitiesLimit, setOpportunitiesLimit] = useState(12);
-  const [sequencesLimit, setSequencesLimit] = useState(8);
+  const [sequencesLimit, setSequencesLimit] = useState(10);
 
-  // Auto reset limits on filter adjustments
   useEffect(() => {
     setCompaniesLimit(15);
   }, [searchTerm, priorityFilter, countryFilter]);
 
   useEffect(() => {
-    setSequencesLimit(8);
+    setSequencesLimit(10);
   }, [sequenceFilter]);
 
   const paginatedCompanies = useMemo(() => {
@@ -577,36 +743,28 @@ export function MarketingDashboardClient() {
         {/* Navigation Switcher */}
         <AdminNavHeader currentModule="marketing" />
 
-        {/* Header Action Bar */}
+        {/* Executive Header Bar */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#2C181B]">
-          <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#180A0E] border border-[#2C181B] font-mono text-[11px] uppercase tracking-wider text-[#D6334A] mb-2">
-              <Target className="w-3.5 h-3.5" />
-              <span>WebziFire Autonomous Prospecting &amp; Lead Intelligence</span>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#180A0E] border border-[#2C181B] font-mono text-[11px] uppercase tracking-wider text-[#D6334A]">
+                <Target className="w-3.5 h-3.5" />
+                <span>WebziFire Autonomous Growth Engine</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/40 border border-emerald-500/30 font-mono text-[11px] text-emerald-300">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Hostinger SMTP (inquire@webzifire.com) • SPF/DKIM Active</span>
+              </span>
             </div>
             <h1 className="text-3xl sm:text-4xl font-light font-display text-[#FAF7F2]">
-              B2B Marketing &amp; Client Acquisition Engine
+              AI Client Acquisition Command Center
             </h1>
-            <p className="text-xs font-mono text-[#8A8175] mt-1">
-              Targeting: US, UK, Canada, Australia, Europe • Tech Stack: Next.js, React, Node.js, TypeScript, PostgreSQL, Custom SaaS &amp; ERP
+            <p className="text-xs font-mono text-[#8A8175]">
+              Targeting: US, UK, Canada, Australia, Germany, UAE • Tech Focus: Next.js, React, Node.js, TypeScript, Custom SaaS
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleRunSprint}
-              disabled={runningSprint}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#D6334A] hover:bg-[#e0324b] text-white font-mono text-xs font-bold uppercase tracking-wider shadow-lg shadow-[#D6334A]/30 cursor-pointer disabled:opacity-50 transition-all"
-            >
-              {runningSprint ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
-              <span>{runningSprint ? "Running AI Sprint..." : "Run AI Prospecting Sprint"}</span>
-            </button>
-
             <button
               type="button"
               onClick={loadData}
@@ -619,7 +777,7 @@ export function MarketingDashboardClient() {
           </div>
         </div>
 
-        {/* Banner */}
+        {/* Live Banner */}
         {banner && (
           <div
             className={`p-4 rounded-xl border text-xs font-mono flex items-center justify-between gap-4 ${
@@ -639,47 +797,256 @@ export function MarketingDashboardClient() {
           </div>
         )}
 
-        {/* Tab Controls (Mobile Horizontal Swipe + Desktop Wrap) */}
-        <div className="flex items-center gap-2 border-b border-[#2C181B] pb-3 text-xs font-mono overflow-x-auto no-scrollbar scroll-smooth flex-nowrap sm:flex-wrap">
-          {[
-            { id: "overview", label: "📈 Overview & Telemetry" },
-            { id: "companies", label: `🏢 Companies (${companies.length})` },
-            { id: "contacts", label: `👤 Decision-Makers (${contacts.length})` },
-            { id: "opportunities", label: `💼 Opportunities (${opportunities.length})` },
-            { id: "kanban", label: "📋 Pipeline Kanban" },
-            {
-              id: "outreach",
-              label:
-                followUpsDueCount > 0
-                  ? `🔔 Outreach Desk (${followUpsDueCount} Due Now)`
-                  : `✉️ Outreach Desk (${sequenceGroups.length} Sequences)`
-            },
-            { id: "settings", label: "⚙️ Campaign Config" }
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`px-4 py-2 rounded-xl transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                activeTab === tab.id
-                  ? "bg-[#1F0C12] text-white border border-[#D6334A]/50 font-bold"
-                  : "bg-[#120709] text-[#8A8175] hover:text-[#FAF7F2] border border-[#2C181B]"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {/* 3-STEP WORKSTATION NAVIGATION SWITCHER */}
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 border-b border-[#2C181B] pb-4">
+          <button
+            type="button"
+            onClick={() => setActiveStepTab("step1_target")}
+            className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+              activeStepTab === "step1_target"
+                ? "bg-[#1C0D11] border-[#D6334A] shadow-lg shadow-[#D6334A]/10 ring-1 ring-[#D6334A]/30"
+                : "bg-[#120709] border-[#2C181B] hover:border-[#D6334A]/30 text-[#8A8175]"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-[#D6334A] font-bold">
+                Step 1
+              </span>
+              <Zap className="w-4 h-4 text-[#D6334A]" />
+            </div>
+            <div className="mt-2">
+              <h3 className="text-sm font-bold text-white font-mono">
+                1. Target &amp; Launch Batch
+              </h3>
+              <p className="text-[11px] text-[#8A8175] mt-0.5">
+                AppSumo SaaS, E-Commerce, 10–50 Leads
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveStepTab("step2_review")}
+            className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+              activeStepTab === "step2_review"
+                ? "bg-[#1C0D11] border-[#D6334A] shadow-lg shadow-[#D6334A]/10 ring-1 ring-[#D6334A]/30"
+                : "bg-[#120709] border-[#2C181B] hover:border-[#D6334A]/30 text-[#8A8175]"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-amber-400 font-bold">
+                Step 2
+              </span>
+              {pendingReviewCount > 0 ? (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                  {pendingReviewCount} Ready
+                </span>
+              ) : (
+                <CheckSquare className="w-4 h-4 text-zinc-500" />
+              )}
+            </div>
+            <div className="mt-2">
+              <h3 className="text-sm font-bold text-white font-mono">
+                2. Review &amp; Bulk Approve
+              </h3>
+              <p className="text-[11px] text-[#8A8175] mt-0.5">
+                Audit, Spam Shield, 1-Click Send
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveStepTab("step3_pipeline")}
+            className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+              activeStepTab === "step3_pipeline"
+                ? "bg-[#1C0D11] border-[#D6334A] shadow-lg shadow-[#D6334A]/10 ring-1 ring-[#D6334A]/30"
+                : "bg-[#120709] border-[#2C181B] hover:border-[#D6334A]/30 text-[#8A8175]"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold">
+                Step 3
+              </span>
+              <TrendingUp className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div className="mt-2">
+              <h3 className="text-sm font-bold text-white font-mono">
+                3. Active Pipeline &amp; Replies
+              </h3>
+              <p className="text-[11px] text-[#8A8175] mt-0.5">
+                Sent, Follow-ups, Meetings Booked
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveStepTab("advanced")}
+            className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+              activeStepTab === "advanced"
+                ? "bg-[#1C0D11] border-[#D6334A] shadow-lg shadow-[#D6334A]/10 ring-1 ring-[#D6334A]/30"
+                : "bg-[#120709] border-[#2C181B] hover:border-[#D6334A]/30 text-[#8A8175]"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400 font-bold">
+                Data Hub
+              </span>
+              <Sliders className="w-4 h-4 text-zinc-400" />
+            </div>
+            <div className="mt-2">
+              <h3 className="text-sm font-bold text-white font-mono">
+                Advanced Tables &amp; Config
+              </h3>
+              <p className="text-[11px] text-[#8A8175] mt-0.5">
+                Companies ({companies.length}), Contacts ({contacts.length}), Settings
+              </p>
+            </div>
+          </button>
         </div>
 
-        {/* TAB 1: OVERVIEW & TELEMETRY */}
-        {activeTab === "overview" && (
+        {/* ================= STEP 1: TARGET & LAUNCH SPRINT ================= */}
+        {activeStepTab === "step1_target" && (
           <div className="space-y-6">
-            {/* KPI Cards Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+            <div className="p-6 sm:p-8 rounded-3xl bg-[#120709] border border-[#2C181B] space-y-6 shadow-xl">
+              <div>
+                <span className="text-xs font-mono uppercase tracking-wider text-[#D6334A] font-bold">
+                  High-Yield Prospecting
+                </span>
+                <h2 className="text-2xl font-bold font-display text-white mt-1">
+                  Configure Autonomous Discovery Sprint
+                </h2>
+                <p className="text-xs font-mono text-[#8A8175] mt-1">
+                  Select your target niche preset and choose how many companies to hunt in this batch. The AI agents will audit each website, find decision-makers on LinkedIn, and write hyper-personalized pitches.
+                </p>
+              </div>
+
+              {/* Niche Presets Grid */}
+              <div className="space-y-3">
+                <label className="text-xs font-mono text-[#FAF7F2] font-semibold uppercase tracking-wider block">
+                  Select Target Niche &amp; Opportunity Angle:
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {[
+                    {
+                      id: "appsumo_saas",
+                      title: "⚡ AppSumo SaaS Tools",
+                      subtitle: "Modernization & React/Next.js scaling",
+                      desc: "Targets fast-growing software tools and digital products that need senior frontend engineering or mobile apps."
+                    },
+                    {
+                      id: "ecommerce",
+                      title: "🛍️ High-Ticket E-Commerce",
+                      subtitle: "Speed, Mobile & Headless Architecture",
+                      desc: "Targets lifestyle brands and DTC retailers losing sales on slow monolithic platforms."
+                    },
+                    {
+                      id: "real_estate",
+                      title: "🏢 Real Estate & B2B Portals",
+                      subtitle: "Custom Client Portals & Automations",
+                      desc: "Targets premium agencies and firms needing bespoke client portals and automated CRM workflows."
+                    },
+                    {
+                      id: "general",
+                      title: "🌐 Global Tech Startups",
+                      subtitle: "Staff Augmentation & Dedicated Devs",
+                      desc: "Hunts fast-scaling technology startups across US, UK, Canada, and Europe looking to hire senior engineers."
+                    }
+                  ].map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setTargetPreset(preset.id as ProspectingPreset)}
+                      className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                        targetPreset === preset.id
+                          ? "bg-[#1E0D12] border-[#D6334A] ring-1 ring-[#D6334A]/50 text-white"
+                          : "bg-[#15090C] border-[#2C181B] hover:border-[#D6334A]/30 text-[#8A8175]"
+                      }`}
+                    >
+                      <div>
+                        <h4 className="text-sm font-bold text-white font-mono">{preset.title}</h4>
+                        <span className="text-[10px] font-mono text-[#D6334A] block mt-0.5">
+                          {preset.subtitle}
+                        </span>
+                        <p className="text-[11px] text-[#A69B8F] mt-2 leading-relaxed">
+                          {preset.desc}
+                        </p>
+                      </div>
+                      <div className="mt-3 pt-2 border-t border-[#2C181B]/40 flex items-center justify-between text-[10px] font-mono">
+                        <span className={targetPreset === preset.id ? "text-emerald-400 font-bold" : "text-zinc-500"}>
+                          {targetPreset === preset.id ? "✓ Active Preset" : "Click to select"}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Batch Size Selector */}
+              <div className="space-y-3 pt-4 border-t border-[#2C181B]">
+                <label className="text-xs font-mono text-[#FAF7F2] font-semibold uppercase tracking-wider block">
+                  Select Discovery Batch Scale:
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-xl">
+                  {[
+                    { count: 5, label: "5 Targets", hint: "Ultra Fast (~4s)" },
+                    { count: 10, label: "10 Targets", hint: "Recommended (~8s)" },
+                    { count: 25, label: "25 Targets", hint: "Scale (Auto-Chunked)" }
+                  ].map((b) => (
+                    <button
+                      key={b.count}
+                      type="button"
+                      onClick={() => setBatchLimit(b.count)}
+                      className={`p-3 rounded-xl border text-center transition-all cursor-pointer font-mono ${
+                        batchLimit === b.count
+                          ? "bg-[#1F0C12] border-[#D6334A] text-white font-bold"
+                          : "bg-[#15090C] border-[#2C181B] text-[#8A8175] hover:text-white"
+                      }`}
+                    >
+                      <div className="text-base font-bold">{b.label}</div>
+                      <span className="text-[10px] text-zinc-400 block mt-0.5">{b.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Launch Action Button */}
+              <div className="pt-4 border-t border-[#2C181B] flex flex-col sm:flex-row items-center justify-between gap-4">
+                <div className="text-xs font-mono text-[#8A8175]">
+                  <span>Execution: </span>
+                  <strong className="text-white">
+                    Hunting {batchLimit} {targetPreset.replace("_", " ").toUpperCase()} companies
+                  </strong>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleRunSprint}
+                  disabled={runningSprint}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-3 px-8 py-4 rounded-2xl bg-[#D6334A] hover:bg-[#e0324b] text-white font-mono text-sm font-bold uppercase tracking-wider shadow-xl shadow-[#D6334A]/30 cursor-pointer disabled:opacity-50 transition-all"
+                >
+                  {runningSprint ? (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                      <span>{sprintStatusText || `Hunting & Pitching ${batchLimit} Companies...`}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-5 h-5" />
+                      <span>Launch AI Prospecting Sprint</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Quick KPI Overview Tiles */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3.5">
               <div className="p-4 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-1">
                 <span className="text-[11px] font-mono uppercase text-[#8A8175]">Total Evaluated</span>
                 <p className="text-2xl font-bold font-mono text-[#FAF7F2]">
-                  {telemetry?.summary.total_companies || 0}
+                  {telemetry?.summary.total_companies || companies.length}
                 </p>
                 <span className="text-[10px] font-mono text-zinc-500">Across 7 Target Nations</span>
               </div>
@@ -703,423 +1070,428 @@ export function MarketingDashboardClient() {
               <div className="p-4 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-1">
                 <span className="text-[11px] font-mono uppercase text-[#8A8175]">Decision-Makers</span>
                 <p className="text-2xl font-bold font-mono text-[#FAF7F2]">
-                  {telemetry?.summary.total_contacts || 0}
+                  {telemetry?.summary.total_contacts || contacts.length}
                 </p>
-                <span className="text-[10px] font-mono text-emerald-400">
-                  {telemetry?.summary.verified_contacts || 0} Verified
-                </span>
+                <span className="text-[10px] font-mono text-emerald-400">Verified Contacts</span>
               </div>
 
               <div className="p-4 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-1">
                 <span className="text-[11px] font-mono uppercase text-[#8A8175]">Opportunities</span>
                 <p className="text-2xl font-bold font-mono text-[#FAF7F2]">
-                  {telemetry?.summary.total_opportunities || 0}
+                  {telemetry?.summary.total_opportunities || opportunities.length}
                 </p>
                 <span className="text-[10px] font-mono text-sky-400">Jobs &amp; Dev Contracts</span>
               </div>
 
               <div className="p-4 rounded-2xl bg-[#180A0E] border border-[#D6334A]/40 space-y-1">
-                <span className="text-[11px] font-mono uppercase text-[#D6334A]">Pending Outreach</span>
+                <span className="text-[11px] font-mono uppercase text-[#D6334A]">Pending Review</span>
                 <p className="text-2xl font-bold font-mono text-white">
-                  {telemetry?.summary.pending_outreach_approval || 0}
+                  {pendingReviewCount}
                 </p>
-                <span className="text-[10px] font-mono text-amber-300">Awaiting Founder Approval</span>
+                <span className="text-[10px] font-mono text-amber-300">Awaiting 1-Click Send</span>
               </div>
             </div>
+          </div>
+        )}
 
-            {/* Daily Intelligence Briefing & Funnel */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Executive Briefing */}
-              <div className="lg:col-span-2 p-6 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-5">
-                <div className="flex items-center justify-between pb-3 border-b border-[#2C181B]">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-[#D6334A]" />
-                    <h3 className="text-sm font-mono uppercase tracking-wider font-bold text-[#FAF7F2]">
-                      Executive Prospecting Briefing ({telemetry?.latest_daily_report?.report_date || "Today"})
-                    </h3>
-                  </div>
-                  <span className="text-xs font-mono text-[#8A8175]">WebziFire Strategic AI</span>
-                </div>
-
-                <div className="p-4 rounded-xl bg-[#180A0E] border border-[#2C181B] text-sm text-[#D6CEC5] leading-relaxed">
-                  {telemetry?.latest_daily_report?.executive_summary ||
-                    "Autonomous prospecting sprint is active. Discovering high-growth companies requiring Next.js, React, and Node.js solutions across North America and Europe."}
-                </div>
-
-                {/* Recommended Actions */}
-                <div className="space-y-3">
-                  <h4 className="text-xs font-mono uppercase tracking-wider text-[#8A8175]">
-                    Recommended Founder Actions:
-                  </h4>
-                  <div className="space-y-2">
-                    {(telemetry?.latest_daily_report?.actionable_insights || []).length === 0 ? (
-                      <div className="p-4 text-center text-xs font-mono text-[#8A8175] bg-[#140A0C] rounded-xl border border-[#2C181B]">
-                        Run an AI Prospecting Sprint to populate today&apos;s recommendations.
-                      </div>
-                    ) : (
-                      telemetry?.latest_daily_report?.actionable_insights?.map((insight: string, i: number) => (
-                        <div
-                          key={i}
-                          className="p-3.5 rounded-xl bg-[#160B0F] border border-[#2C181B] flex items-start justify-between gap-3 text-xs"
-                        >
-                          <p className="text-[#D6CEC5]">{insight}</p>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab("outreach")}
-                            className="px-3 py-1.5 rounded-lg bg-[#1F0C12] border border-[#2C181B] hover:border-[#D6334A]/50 text-white font-mono text-[11px] whitespace-nowrap cursor-pointer"
-                          >
-                            Execute →
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Conversion Funnel */}
-              <div className="p-6 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-4">
-                <div className="flex items-center gap-2 pb-3 border-b border-[#2C181B]">
-                  <TrendingUp className="w-4 h-4 text-[#D6334A]" />
-                  <h3 className="text-sm font-mono uppercase tracking-wider font-bold text-[#FAF7F2]">
-                    Prospecting Funnel
-                  </h3>
-                </div>
-
-                <div className="space-y-3">
-                  {(telemetry?.pipeline_funnel || []).map((step: { stage: string; count: number }, idx: number) => (
-                    <div key={idx} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs font-mono">
-                        <span className="text-[#B8AEA3]">{step.stage}</span>
-                        <span className="font-bold text-[#FAF7F2]">{step.count}</span>
-                      </div>
-                      <div className="w-full bg-[#1A0C10] h-2 rounded-full overflow-hidden">
-                        <div
-                          className="bg-[#D6334A] h-full rounded-full transition-all duration-500"
-                          style={{
-                            width: `${
-                              telemetry?.summary.total_companies
-                                ? Math.min(100, Math.max(5, (step.count / telemetry.summary.total_companies) * 100))
-                                : 5
-                            }%`
-                          }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* IDEA 6: DAILY MORNING FOUNDER DIGEST CARD */}
-            <div className="p-5 rounded-2xl bg-[#15080B] border border-[#2C181B] flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        {/* ================= STEP 2: REVIEW & APPROVE QUEUE ================= */}
+        {activeStepTab === "step2_review" && (
+          <div className="space-y-4">
+            {/* Header & Bulk Action Bar */}
+            <div className="p-5 rounded-2xl bg-[#120709] border border-[#2C181B] flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
               <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                    Daily Founder Digest
-                  </span>
-                  <h4 className="text-sm font-mono font-bold text-white uppercase">
-                    Morning Intelligence &amp; 4-Day Follow-Up Brief
-                  </h4>
-                </div>
+                <h3 className="text-lg font-mono font-bold text-white flex items-center gap-2">
+                  <span>Outreach Review &amp; Dispatch Desk</span>
+                  {followUpsDueCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 animate-pulse">
+                      {followUpsDueCount} Follow-Ups Due
+                    </span>
+                  )}
+                </h3>
                 <p className="text-xs text-[#8A8175] font-mono">
-                  Compiles a concise summary of new hot leads, 4-day follow-up alarms due today, and drafts awaiting review.
+                  Personalized cold email &amp; LinkedIn connection drafts. Review, edit, and deliver natively via Hostinger SMTP.
                 </p>
               </div>
 
-              <div className="flex items-center gap-3">
+              {/* Bulk Actions Controls */}
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleSendDailyDigest}
-                  disabled={sendingDigest}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#D6334A] hover:bg-[#e0324b] text-white font-mono text-xs font-bold transition-all shadow-md shadow-[#D6334A]/20 cursor-pointer disabled:opacity-50"
+                  onClick={handleToggleSelectAll}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A0C10] border border-[#2C181B] hover:border-zinc-500 text-xs font-mono text-[#D6CEC5] cursor-pointer"
                 >
-                  {sendingDigest ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  {selectedSeqKeys.size === filteredSequences.length && filteredSequences.length > 0 ? (
+                    <>
+                      <CheckSquare className="w-3.5 h-3.5 text-[#D6334A]" />
+                      <span>Deselect All</span>
+                    </>
                   ) : (
-                    <Mail className="w-3.5 h-3.5" />
+                    <>
+                      <Square className="w-3.5 h-3.5" />
+                      <span>Select All ({filteredSequences.length})</span>
+                    </>
                   )}
-                  <span>{sendingDigest ? "Dispatching Digest..." : "Send Digest to My Email (1-Click)"}</span>
                 </button>
-              </div>
-            </div>
-          </div>
-        )}
 
-        {/* TAB 2: COMPANIES DIRECTORY */}
-        {activeTab === "companies" && (
-          <div className="space-y-4">
-            {/* Search & Filter Bar */}
-            <div className="p-4 rounded-2xl bg-[#120709] border border-[#2C181B] flex flex-col sm:flex-row items-center justify-between gap-3">
-              <div className="relative w-full sm:w-96">
-                <Search className="w-4 h-4 text-[#8A8175] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Search company, domain, tech, or industry..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2 bg-[#1A0C10] border border-[#2C181B] rounded-xl text-xs text-[#FAF7F2] placeholder-[#8A8175] focus:outline-none focus:border-[#D6334A]"
-                />
-              </div>
-
-              <div className="flex items-center gap-3 w-full sm:w-auto">
-                <select
-                  value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value)}
-                  className="bg-[#1A0C10] border border-[#2C181B] rounded-xl px-3 py-2 text-xs font-mono text-[#FAF7F2] focus:outline-none focus:border-[#D6334A]"
-                >
-                  <option value="all">All Priorities</option>
-                  <option value="Hot Lead">🔥 Hot Leads (85+)</option>
-                  <option value="High Priority">High Priority (70–84)</option>
-                  <option value="Medium Priority">Medium Priority (50–69)</option>
-                  <option value="Low Priority">Low Priority (&lt;50)</option>
-                </select>
-
-                <select
-                  value={countryFilter}
-                  onChange={(e) => setCountryFilter(e.target.value)}
-                  className="bg-[#1A0C10] border border-[#2C181B] rounded-xl px-3 py-2 text-xs font-mono text-[#FAF7F2] focus:outline-none focus:border-[#D6334A]"
-                >
-                  <option value="all">All Countries</option>
-                  <option value="United States">United States</option>
-                  <option value="United Kingdom">United Kingdom</option>
-                  <option value="Canada">Canada</option>
-                  <option value="Australia">Australia</option>
-                  <option value="Germany">Germany</option>
-                  <option value="Netherlands">Netherlands</option>
-                  <option value="France">France</option>
-                </select>
+                {selectedSeqKeys.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBulkSend}
+                    disabled={bulkSending}
+                    className="inline-flex items-center gap-2 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold shadow-lg shadow-emerald-600/30 cursor-pointer disabled:opacity-50 transition-all"
+                  >
+                    {bulkSending ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>
+                          Delivering ({bulkProgress?.current || 0}/{bulkProgress?.total || 0})...
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Approve &amp; Send Selected ({selectedSeqKeys.size})</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Companies Table (Scrollable with sticky header) */}
-            <div className="overflow-auto max-h-[600px] rounded-2xl border border-[#2C181B] bg-[#120709] custom-scrollbar shadow-inner relative">
-              <table className="w-full text-left text-xs font-mono min-w-[780px] border-collapse">
-                <thead className="sticky top-0 z-20 bg-[#16080B] border-b border-[#2C181B] text-[#8A8175] uppercase text-[10px] shadow-sm">
-                  <tr>
-                    <th className="p-4">Company &amp; Domain</th>
-                    <th className="p-4">Location</th>
-                    <th className="p-4">Industry &amp; Size</th>
-                    <th className="p-4">Technologies</th>
-                    <th className="p-4">ICP Score</th>
-                    <th className="p-4">Stage</th>
-                    <th className="p-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#2C181B]/50 text-[#D6CEC5]">
-                  {filteredCompanies.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="p-8 text-center text-[#8A8175]">
-                        No companies found. Click &quot;Run AI Prospecting Sprint&quot; to discover international targets.
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedCompanies.map((c: CompanyRecord) => {
-                      const techStack: string[] = c.tech_stack || (c as any).technologies || [];
-                      const stage: string = c.pipeline_stage || (c as any).lead_status || "qualified";
+            {/* Sub-Filters Pill Bar */}
+            <div className="flex flex-wrap items-center gap-1.5 bg-[#140A0C] p-1.5 rounded-2xl border border-[#2C181B]">
+              <button
+                type="button"
+                onClick={() => setSequenceFilter("pending_review")}
+                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
+                  sequenceFilter === "pending_review"
+                    ? "bg-[#D6334A] text-white font-bold"
+                    : "text-[#8A8175] hover:text-white"
+                }`}
+              >
+                Pending Review ({pendingReviewCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSequenceFilter("followups_due")}
+                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer flex items-center gap-1.5 ${
+                  sequenceFilter === "followups_due"
+                    ? "bg-amber-500 text-black font-bold"
+                    : "text-amber-400/80 hover:text-amber-300"
+                }`}
+              >
+                <Bell className="w-3 h-3" />
+                <span>Follow-Ups Due ({followUpsDueCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSequenceFilter("active")}
+                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
+                  sequenceFilter === "active"
+                    ? "bg-[#D6334A] text-white font-bold"
+                    : "text-[#8A8175] hover:text-white"
+                }`}
+              >
+                Waiting 4 Days
+              </button>
+              <button
+                type="button"
+                onClick={() => setSequenceFilter("replied")}
+                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
+                  sequenceFilter === "replied"
+                    ? "bg-emerald-500 text-black font-bold"
+                    : "text-emerald-400/80 hover:text-emerald-300"
+                }`}
+              >
+                Replied
+              </button>
+              <button
+                type="button"
+                onClick={() => setSequenceFilter("all")}
+                className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-all cursor-pointer ${
+                  sequenceFilter === "all"
+                    ? "bg-[#D6334A] text-white font-bold"
+                    : "text-[#8A8175] hover:text-white"
+                }`}
+              >
+                All Sequences ({sequenceGroups.length})
+              </button>
+            </div>
 
-                      return (
-                        <tr
-                          key={c.id}
-                          className="hover:bg-[#180B0F] transition-colors cursor-pointer group"
-                          onClick={() => handleOpenCompanyDrawer(c)}
-                        >
-                          <td className="p-4 font-bold text-white">
-                            <div className="flex items-center gap-2">
-                              <span>{c.name}</span>
-                              {c.website_url && (
-                                <a
-                                  href={c.website_url.startsWith("http") ? c.website_url : `https://${c.website_url}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="text-[#8A8175] hover:text-[#D6334A]"
-                                >
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              )}
-                            </div>
-                            <span className="text-[10px] text-[#8A8175] font-normal block">{c.domain}</span>
-                          </td>
-                          <td className="p-4">
-                            {c.city ? `${c.city}, ` : ""}{c.country || "International"}
-                          </td>
-                          <td className="p-4">
-                            <span className="text-[#FAF7F2]">{c.industry || "Software"}</span>
-                            <span className="text-[10px] text-[#8A8175] block">{c.company_size || "10-50 employees"}</span>
-                          </td>
-                          <td className="p-4">
-                            <div className="flex flex-wrap gap-1 max-w-xs">
-                              {techStack.slice(0, 3).map((t: string, i: number) => (
-                                <span
-                                  key={i}
-                                  className="px-2 py-0.5 rounded text-[10px] bg-[#1C0D11] border border-[#2C181B] text-[#B8AEA3]"
-                                >
-                                  {t}
-                                </span>
-                              ))}
-                              {techStack.length > 3 && (
-                                <span className="text-[10px] text-[#8A8175]">
-                                  +{techStack.length - 3}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="p-4">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${
-                                c.lead_score >= 85
-                                ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
-                                : c.lead_score >= 70
-                                ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
-                                : "bg-sky-500/20 text-sky-300 border-sky-500/40"
-                              }`}
-                            >
-                              {c.lead_score} / 100
-                            </span>
-                          </td>
-                          <td className="p-4">
-                            <span className="px-2 py-0.5 rounded bg-[#1C0D11] text-[10px] uppercase text-[#B8AEA3]">
-                              {stage}
-                            </span>
-                          </td>
-                          <td className="p-4 text-right">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleOpenCompanyDrawer(c);
-                              }}
-                              className="px-3 py-1.5 rounded-lg bg-[#1C0D11] border border-[#2C181B] text-white hover:border-[#D6334A]/50 text-xs transition-colors cursor-pointer"
-                            >
-                              Intelligence →
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })
+            {/* Sequence Review Cards List */}
+            <div className="space-y-4">
+              {filteredSequences.length === 0 ? (
+                <div className="p-12 text-center text-xs font-mono text-[#8A8175] bg-[#120709] rounded-2xl border border-[#2C181B] space-y-3">
+                  <p className="text-base text-zinc-400">No prospect sequences match this filter.</p>
+                  <p className="text-[11px] text-[#635B50]">
+                    {sequenceFilter === "pending_review"
+                      ? "All caught up! Switch to Step 1 to launch a new batch of 25–50 prospects."
+                      : sequenceFilter === "followups_due"
+                      ? "Great news! There are no 4-day follow-up bumps due right now."
+                      : "Run an AI Prospecting Sprint from Step 1 to discover prospects and generate pitches."}
+                  </p>
+                  {sequenceFilter === "pending_review" && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveStepTab("step1_target")}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#D6334A] text-white font-mono text-xs font-bold cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Go to Step 1: Launch Batch</span>
+                    </button>
                   )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Infinite Scroll Sentinel for Companies */}
-            <InfiniteScrollSentinel
-              hasMore={paginatedCompanies.length < filteredCompanies.length}
-              current={paginatedCompanies.length}
-              total={filteredCompanies.length}
-              onLoadMore={() => setCompaniesLimit((prev) => prev + 15)}
-            />
-          </div>
-        )}
-
-        {/* TAB 3: DECISION-MAKERS */}
-        {activeTab === "contacts" && (
-          <div className="space-y-4">
-            <div className="overflow-auto max-h-[600px] rounded-2xl border border-[#2C181B] bg-[#120709] custom-scrollbar shadow-inner relative">
-              <table className="w-full text-left text-xs font-mono min-w-[760px] border-collapse">
-                <thead className="sticky top-0 z-20 bg-[#16080B] border-b border-[#2C181B] text-[#8A8175] uppercase text-[10px] shadow-sm">
-                  <tr>
-                    <th className="p-4">Contact Name &amp; Title</th>
-                    <th className="p-4">Company</th>
-                    <th className="p-4">Email</th>
-                    <th className="p-4">LinkedIn</th>
-                    <th className="p-4">Relevance</th>
-                    <th className="p-4">Rationale</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#2C181B]/50 text-[#D6CEC5]">
-                  {contacts.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="p-8 text-center text-[#8A8175]">
-                        No decision-makers mapped yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedContacts.map((ct: ContactRecord) => (
-                      <tr key={ct.id} className="hover:bg-[#180B0F] transition-colors">
-                        <td className="p-4 font-bold text-white">
-                          <div className="flex items-center gap-2">
-                            <span>{ct.full_name}</span>
-                            {ct.is_decision_maker && (
-                              <span className="px-1.5 py-0.2 rounded text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                                KEY LEAD
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-[10px] text-[#8A8175] font-normal block">{ct.job_title}</span>
-                        </td>
-                        <td className="p-4">
-                          {ct.b2b_companies?.name || "Company"}
-                        </td>
-                        <td className="p-4">
-                          {ct.email ? (
-                            <div className="inline-flex items-center gap-1.5 bg-[#1C0D11] px-2 py-1 rounded border border-[#2C181B]">
-                              <span>{ct.email}</span>
-                              <button
-                                type="button"
-                                onClick={() => copyText(ct.email!, ct.id)}
-                                className="text-[#8A8175] hover:text-white cursor-pointer"
-                              >
-                                {copiedId === ct.id ? (
-                                  <Check className="w-3 h-3 text-emerald-400" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-[#8A8175]">Not available</span>
-                          )}
-                        </td>
-                        <td className="p-4">
-                          {ct.linkedin_url ? (
-                            <a
-                              href={ct.linkedin_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-sky-400 hover:text-sky-300 inline-flex items-center gap-1"
-                            >
-                              <Linkedin className="w-3 h-3" />
-                              <span>Profile</span>
-                            </a>
-                          ) : (
-                            <span className="text-[#8A8175]">N/A</span>
-                          )}
-                        </td>
-                        <td className="p-4">
-                          <span className="font-bold text-[#D6334A]">{ct.relevance_score || 85}/100</span>
-                        </td>
-                        <td className="p-4 text-[11px] text-[#B8AEA3] max-w-sm truncate">
-                          {ct.selection_reason || "Identified as engineering decision-maker."}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Infinite Scroll Sentinel for Contacts */}
-            <InfiniteScrollSentinel
-              hasMore={paginatedContacts.length < contacts.length}
-              current={paginatedContacts.length}
-              total={contacts.length}
-              onLoadMore={() => setContactsLimit((prev) => prev + 15)}
-            />
-          </div>
-        )}
-
-        {/* TAB 4: OPPORTUNITIES & JOBS */}
-        {activeTab === "opportunities" && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {opportunities.length === 0 ? (
-                <div className="col-span-3 p-8 text-center text-xs font-mono text-[#8A8175] bg-[#120709] rounded-2xl border border-[#2C181B]">
-                  No opportunities detected yet. Run an AI Prospecting Sprint to identify engineering jobs and client development contracts.
                 </div>
               ) : (
-                paginatedOpportunities.map((opp: OpportunityRecord) => (
+                paginatedSequences.map((seq) => (
+                  <ProspectSequenceCard
+                    key={seq.key}
+                    sequence={seq}
+                    copiedId={copiedId}
+                    sendingEmailId={sendingEmailId}
+                    isSelected={selectedSeqKeys.has(seq.key)}
+                    onToggleSelect={handleToggleSelectKey}
+                    onSendWhatsApp={handleSendWhatsApp}
+                    onCopyText={copyText}
+                    onLaunchLinkedIn={handleLaunchLinkedIn}
+                    onDirectSendEmail={handleDirectSendEmail}
+                    onApproveOutreach={handleApproveOutreach}
+                    onMarkSentOutreach={handleMarkSentOutreach}
+                    onMarkReplied={handleMarkReplied}
+                  />
+                ))
+              )}
+
+              {/* Infinite Scroll Sentinel */}
+              <InfiniteScrollSentinel
+                hasMore={paginatedSequences.length < filteredSequences.length}
+                current={paginatedSequences.length}
+                total={filteredSequences.length}
+                onLoadMore={() => setSequencesLimit((prev) => prev + 10)}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* ================= STEP 3: ACTIVE PIPELINE & REPLIES ================= */}
+        {activeStepTab === "step3_pipeline" && (
+          <div className="space-y-4">
+            <div className="p-5 rounded-2xl bg-[#120709] border border-[#2C181B] flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-lg font-mono font-bold text-white flex items-center gap-2">
+                  <span>Active Deal Pipeline &amp; Funnel</span>
+                </h3>
+                <p className="text-xs text-[#8A8175] font-mono mt-0.5">
+                  Track company progression across stages: Discovered $\to$ Contacted $\to$ In Conversation $\to$ Meeting Booked $\to$ Closed Deal.
+                </p>
+              </div>
+            </div>
+
+            <PipelineKanban
+              companies={companies}
+              onSelectCompany={handleOpenCompanyDrawer}
+              onUpdateStatus={handleUpdateCompanyStatus}
+            />
+          </div>
+        )}
+
+        {/* ================= ADVANCED TABLES & CONFIG ================= */}
+        {activeStepTab === "advanced" && (
+          <div className="space-y-6">
+            {/* Sub-Tabs */}
+            <div className="flex items-center gap-2 border-b border-[#2C181B] pb-3 text-xs font-mono overflow-x-auto no-scrollbar">
+              {[
+                { id: "overview", label: "📈 Full Analytics & Digest" },
+                { id: "companies", label: `🏢 Companies (${companies.length})` },
+                { id: "contacts", label: `👤 Contacts (${contacts.length})` },
+                { id: "opportunities", label: `💼 Opportunities (${opportunities.length})` },
+                { id: "settings", label: "⚙️ Campaign Settings" }
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setAdvancedSubTab(t.id as any)}
+                  className={`px-4 py-2 rounded-xl transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    advancedSubTab === t.id
+                      ? "bg-[#1F0C12] text-white border border-[#D6334A]/50 font-bold"
+                      : "bg-[#120709] text-[#8A8175] hover:text-[#FAF7F2] border border-[#2C181B]"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {/* SUBTAB: OVERVIEW */}
+            {advancedSubTab === "overview" && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                  <div className="lg:col-span-2 p-6 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-5">
+                    <div className="flex items-center justify-between pb-3 border-b border-[#2C181B]">
+                      <div className="flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 text-[#D6334A]" />
+                        <h3 className="text-sm font-mono uppercase tracking-wider font-bold text-[#FAF7F2]">
+                          Executive Prospecting Briefing ({telemetry?.latest_daily_report?.report_date || "Today"})
+                        </h3>
+                      </div>
+                      <span className="text-xs font-mono text-[#8A8175]">WebziFire Strategic AI</span>
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-[#180A0E] border border-[#2C181B] text-sm text-[#D6CEC5] leading-relaxed">
+                      {telemetry?.latest_daily_report?.executive_summary ||
+                        "Autonomous prospecting sprint is active. Discovering high-growth companies requiring Next.js, React, and Node.js solutions across North America and Europe."}
+                    </div>
+
+                    <div className="pt-3 border-t border-[#2C181B] flex items-center justify-between">
+                      <span className="text-xs font-mono text-[#8A8175]">
+                        Founder Morning Digest delivered directly via Hostinger SMTP
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleSendDailyDigest}
+                        disabled={sendingDigest}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1F0C12] border border-[#D6334A]/40 text-xs font-mono text-[#FAF7F2] hover:bg-[#D6334A] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {sendingDigest ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                        <span>Send Digest Now</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-6 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-4">
+                    <h4 className="text-sm font-mono uppercase font-bold text-[#FAF7F2]">Pipeline Funnel</h4>
+                    <div className="space-y-2 text-xs font-mono">
+                      {telemetry?.pipeline_funnel &&
+                        telemetry.pipeline_funnel.map((item) => (
+                          <div key={item.stage} className="flex items-center justify-between p-2 rounded-lg bg-[#180A0E] border border-[#2C181B]/40">
+                            <span className="text-[#8A8175] capitalize">{item.stage.replace("_", " ")}</span>
+                            <span className="font-bold text-white">{item.count}</span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* SUBTAB: COMPANIES TABLE */}
+            {advancedSubTab === "companies" && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="relative flex-1 min-w-[240px]">
+                    <Search className="w-4 h-4 text-[#8A8175] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="Search company, domain, or technology..."
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      className="w-full pl-9 pr-4 py-2 rounded-xl bg-[#120709] border border-[#2C181B] text-xs font-mono text-[#FAF7F2] placeholder-[#635B50] focus:border-[#D6334A] outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto rounded-2xl border border-[#2C181B] bg-[#120709]">
+                  <table className="w-full text-left text-xs font-mono text-[#FAF7F2]">
+                    <thead className="bg-[#180A0E] text-[#8A8175] border-b border-[#2C181B]">
+                      <tr>
+                        <th className="p-4">Company</th>
+                        <th className="p-4">Country</th>
+                        <th className="p-4">Industry</th>
+                        <th className="p-4">Lead Score</th>
+                        <th className="p-4">Pipeline Stage</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#2C181B]/60">
+                      {paginatedCompanies.map((c) => (
+                        <tr
+                          key={c.id}
+                          onClick={() => handleOpenCompanyDrawer(c)}
+                          className="hover:bg-[#180A0E] cursor-pointer transition-colors"
+                        >
+                          <td className="p-4 font-bold text-white flex items-center gap-2">
+                            <span>{c.name}</span>
+                            <span className="text-[10px] text-zinc-500 font-normal">({c.domain})</span>
+                          </td>
+                          <td className="p-4">{c.country}</td>
+                          <td className="p-4">{c.industry}</td>
+                          <td className="p-4">
+                            <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-rose-500/20 text-rose-300">
+                              {c.lead_score}/100
+                            </span>
+                          </td>
+                          <td className="p-4 uppercase text-[10px] text-amber-400">
+                            {c.pipeline_stage.replace("_", " ")}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <InfiniteScrollSentinel
+                  hasMore={paginatedCompanies.length < filteredCompanies.length}
+                  current={paginatedCompanies.length}
+                  total={filteredCompanies.length}
+                  onLoadMore={() => setCompaniesLimit((prev) => prev + 15)}
+                />
+              </div>
+            )}
+
+            {/* SUBTAB: CONTACTS TABLE */}
+            {advancedSubTab === "contacts" && (
+              <div className="space-y-4">
+                <div className="overflow-x-auto rounded-2xl border border-[#2C181B] bg-[#120709]">
+                  <table className="w-full text-left text-xs font-mono text-[#FAF7F2]">
+                    <thead className="bg-[#180A0E] text-[#8A8175] border-b border-[#2C181B]">
+                      <tr>
+                        <th className="p-4">Name &amp; Role</th>
+                        <th className="p-4">Company</th>
+                        <th className="p-4">Email</th>
+                        <th className="p-4">LinkedIn</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#2C181B]/60">
+                      {paginatedContacts.map((ct) => (
+                        <tr key={ct.id} className="hover:bg-[#180A0E]">
+                          <td className="p-4">
+                            <span className="font-bold text-white">{ct.full_name}</span>
+                            <span className="text-[10px] text-[#8A8175] block">{ct.job_title}</span>
+                          </td>
+                          <td className="p-4">{ct.b2b_companies?.name || "Company"}</td>
+                          <td className="p-4">{ct.email || "N/A"}</td>
+                          <td className="p-4">
+                            {ct.linkedin_url ? (
+                              <a
+                                href={ct.linkedin_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-sky-400 hover:text-sky-300 inline-flex items-center gap-1"
+                              >
+                                <Linkedin className="w-3 h-3" />
+                                <span>Profile</span>
+                              </a>
+                            ) : (
+                              "N/A"
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <InfiniteScrollSentinel
+                  hasMore={paginatedContacts.length < contacts.length}
+                  current={paginatedContacts.length}
+                  total={contacts.length}
+                  onLoadMore={() => setContactsLimit((prev) => prev + 15)}
+                />
+              </div>
+            )}
+
+            {/* SUBTAB: OPPORTUNITIES TABLE */}
+            {advancedSubTab === "opportunities" && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {paginatedOpportunities.map((opp) => (
                   <div
                     key={opp.id}
                     className="p-5 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-3 flex flex-col justify-between"
@@ -1133,302 +1505,80 @@ export function MarketingDashboardClient() {
                           {opp.match_score}% Match
                         </span>
                       </div>
-
                       <h4 className="text-base font-medium text-white">{opp.title}</h4>
                       <p className="text-xs font-mono text-[#8A8175]">
                         Target: {opp.b2b_companies?.name || "Company"}
                       </p>
-
                       <p className="text-xs text-[#D6CEC5] leading-relaxed line-clamp-3">
                         {opp.description}
                       </p>
                     </div>
-
-                    <div className="space-y-2 pt-2 border-t border-[#2C181B]/50">
-                      {opp.match_rationale && (
-                        <p className="text-[11px] text-[#B8AEA3] italic">
-                          💡 Pitch Angle: {opp.match_rationale}
-                        </p>
-                      )}
-
-                      <div className="flex flex-wrap gap-1">
-                        {(opp.required_skills || []).map((sk: string, i: number) => (
-                          <span
-                            key={i}
-                            className="px-2 py-0.5 rounded text-[9px] font-mono bg-[#1A0C10] text-[#B8AEA3] border border-[#2C181B]"
-                          >
-                            {sk}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
                   </div>
-                ))
-              )}
-            </div>
-
-            {/* Infinite Scroll Sentinel for Opportunities */}
-            <InfiniteScrollSentinel
-              hasMore={paginatedOpportunities.length < opportunities.length}
-              current={paginatedOpportunities.length}
-              total={opportunities.length}
-              onLoadMore={() => setOpportunitiesLimit((prev) => prev + 12)}
-            />
-          </div>
-        )}
-
-        {/* TAB 5: PIPELINE KANBAN */}
-        {activeTab === "kanban" && (
-          <PipelineKanban
-            companies={companies}
-            onSelectCompany={handleOpenCompanyDrawer}
-            onUpdateStatus={handleUpdateCompanyStatus}
-          />
-        )}
-
-        {/* TAB 6: OUTREACH DESK */}
-        {activeTab === "outreach" && (
-          <div className="space-y-4">
-            {/* Outreach Desk Header & Filter Bar */}
-            <div className="p-4 rounded-2xl bg-[#120709] border border-[#2C181B] flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div>
-                <h3 className="text-sm font-mono font-bold text-white uppercase flex items-center gap-2">
-                  <span>Prospect Outreach Sequences &amp; 4-Day Alarms</span>
-                  {followUpsDueCount > 0 && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse flex items-center gap-1">
-                      <Bell className="w-3 h-3" />
-                      {followUpsDueCount} Due Now
-                    </span>
-                  )}
-                </h3>
-                <p className="text-xs text-[#8A8175] font-mono mt-0.5">
-                  Organized by prospect: Step 1 (Initial Email + LinkedIn) and Step 2 (4-Day Follow-Up). AI never sends without your 1-click approval.
-                </p>
+                ))}
               </div>
+            )}
 
-              {/* Sequence Filter Tabs */}
-              <div className="flex flex-wrap items-center gap-1.5 bg-[#1A0C10] p-1 rounded-xl border border-[#2C181B]">
-                <button
-                  type="button"
-                  onClick={() => setSequenceFilter("all")}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-all cursor-pointer ${
-                    sequenceFilter === "all"
-                      ? "bg-[#D6334A] text-white font-bold"
-                      : "text-[#8A8175] hover:text-white"
-                  }`}
-                >
-                  All ({sequenceGroups.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSequenceFilter("followups_due")}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-all cursor-pointer flex items-center gap-1 ${
-                    sequenceFilter === "followups_due"
-                      ? "bg-amber-500 text-black font-bold"
-                      : "text-amber-400/80 hover:text-amber-300"
-                  }`}
-                >
-                  <Bell className="w-3 h-3" />
-                  Follow-Ups Due ({followUpsDueCount})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSequenceFilter("pending_review")}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-all cursor-pointer ${
-                    sequenceFilter === "pending_review"
-                      ? "bg-[#D6334A] text-white font-bold"
-                      : "text-[#8A8175] hover:text-white"
-                  }`}
-                >
-                  Pending Review
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSequenceFilter("active")}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-all cursor-pointer ${
-                    sequenceFilter === "active"
-                      ? "bg-[#D6334A] text-white font-bold"
-                      : "text-[#8A8175] hover:text-white"
-                  }`}
-                >
-                  Waiting 4 Days
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSequenceFilter("replied")}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-all cursor-pointer ${
-                    sequenceFilter === "replied"
-                      ? "bg-emerald-500 text-black font-bold"
-                      : "text-emerald-400/80 hover:text-emerald-300"
-                  }`}
-                >
-                  Replied
-                </button>
-              </div>
-            </div>
-
-            {/* Grouped Prospect Sequences List */}
-            <div className="space-y-4">
-              {filteredSequences.length === 0 ? (
-                <div className="p-10 text-center text-xs font-mono text-[#8A8175] bg-[#120709] rounded-2xl border border-[#2C181B] space-y-2">
-                  <p>No prospect sequences match this filter.</p>
-                  <p className="text-[11px] text-[#635B50]">
-                    {sequenceFilter === "followups_due"
-                      ? "Great work! There are no 4-day follow-ups due right now."
-                      : "Run an AI Prospecting Sprint to discover high-fit prospects and generate multi-step sequences."}
+            {/* SUBTAB: SETTINGS */}
+            {advancedSubTab === "settings" && (
+              <div className="p-6 rounded-2xl bg-[#120709] border border-[#2C181B] max-w-3xl space-y-6">
+                <div>
+                  <h3 className="text-base font-mono uppercase font-bold text-white">
+                    Global Campaign Targeting Configuration
+                  </h3>
+                  <p className="text-xs text-[#8A8175] font-mono mt-1">
+                    Control countries, technologies, and lead qualification thresholds.
                   </p>
                 </div>
-              ) : (
-                paginatedSequences.map((seq) => (
-                  <ProspectSequenceCard
-                    key={seq.key}
-                    sequence={seq}
-                    copiedId={copiedId}
-                    sendingEmailId={sendingEmailId}
-                    onCopyText={copyText}
-                    onLaunchLinkedIn={handleLaunchLinkedIn}
-                    onDirectSendEmail={handleDirectSendEmail}
-                    onApproveOutreach={handleApproveOutreach}
-                    onMarkSentOutreach={handleMarkSentOutreach}
-                    onMarkReplied={handleMarkReplied}
-                  />
-                ))
-              )}
 
-              {/* Infinite Scroll Sentinel for Outreach Sequences */}
-              <InfiniteScrollSentinel
-                hasMore={paginatedSequences.length < filteredSequences.length}
-                current={paginatedSequences.length}
-                total={filteredSequences.length}
-                onLoadMore={() => setSequencesLimit((prev) => prev + 8)}
-              />
-            </div>
+                <div className="space-y-4">
+                  <div>
+                    <label className="text-xs font-mono text-[#FAF7F2] font-semibold block mb-1">
+                      Target Countries (comma-separated):
+                    </label>
+                    <input
+                      type="text"
+                      value={campaignConfig.target_countries}
+                      onChange={(e) =>
+                        setCampaignConfig({ ...campaignConfig, target_countries: e.target.value })
+                      }
+                      className="w-full p-3 rounded-xl bg-[#180A0E] border border-[#2C181B] text-xs font-mono text-white focus:border-[#D6334A] outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-mono text-[#FAF7F2] font-semibold block mb-1">
+                      Target Technologies:
+                    </label>
+                    <input
+                      type="text"
+                      value={campaignConfig.target_technologies}
+                      onChange={(e) =>
+                        setCampaignConfig({ ...campaignConfig, target_technologies: e.target.value })
+                      }
+                      className="w-full p-3 rounded-xl bg-[#180A0E] border border-[#2C181B] text-xs font-mono text-white focus:border-[#D6334A] outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleSaveCampaignConfig}
+                    className="px-6 py-2.5 rounded-xl bg-[#D6334A] hover:bg-[#e0324b] text-white font-mono text-xs font-bold uppercase cursor-pointer"
+                  >
+                    Save Settings
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* TAB 7: CAMPAIGN CONFIGURATION */}
-        {activeTab === "settings" && (
-          <div className="p-6 rounded-2xl bg-[#120709] border border-[#2C181B] max-w-3xl space-y-6">
-              <div>
-                <h3 className="text-base font-mono uppercase font-bold text-white">
-                  Campaign Targeting &amp; Lead Qualification Settings
-                </h3>
-                <p className="text-xs text-[#8A8175] font-mono mt-1">
-                  Customize target international markets, industry verticals, company size limits, and minimum lead score thresholds.
-                </p>
-              </div>
-
-              <div className="space-y-4 text-xs font-mono">
-                <div>
-                  <label className="block text-[#B8AEA3] mb-1.5">Target Countries (comma-separated):</label>
-                  <input
-                    type="text"
-                    value={campaignConfig.target_countries}
-                    onChange={(e) => setCampaignConfig({ ...campaignConfig, target_countries: e.target.value })}
-                    className="w-full p-2.5 rounded-xl bg-[#1A0C10] border border-[#2C181B] text-white focus:outline-none focus:border-[#D6334A]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#B8AEA3] mb-1.5">Target Industries &amp; Verticals:</label>
-                  <input
-                    type="text"
-                    value={campaignConfig.target_industries}
-                    onChange={(e) => setCampaignConfig({ ...campaignConfig, target_industries: e.target.value })}
-                    className="w-full p-2.5 rounded-xl bg-[#1A0C10] border border-[#2C181B] text-white focus:outline-none focus:border-[#D6334A]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#B8AEA3] mb-1.5">Target Technologies / Stack Focus:</label>
-                  <input
-                    type="text"
-                    value={campaignConfig.target_technologies}
-                    onChange={(e) => setCampaignConfig({ ...campaignConfig, target_technologies: e.target.value })}
-                    className="w-full p-2.5 rounded-xl bg-[#1A0C10] border border-[#2C181B] text-white focus:outline-none focus:border-[#D6334A]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[#B8AEA3] mb-1.5">Minimum ICP Lead Qualification Score (0–100):</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={campaignConfig.min_lead_score}
-                    onChange={(e) => setCampaignConfig({ ...campaignConfig, min_lead_score: parseInt(e.target.value, 10) || 50 })}
-                    className="w-32 p-2.5 rounded-xl bg-[#1A0C10] border border-[#2C181B] text-white focus:outline-none focus:border-[#D6334A]"
-                  />
-                </div>
-              </div>
-
-              {/* SMART PORTFOLIO PROOF ENGINE SHOWCASE */}
-              <div className="pt-6 border-t border-[#2C181B] space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-[#D6334A]" />
-                    <h4 className="text-sm font-mono font-bold text-white uppercase">
-                      Smart Portfolio Matching (Active Proof Engine)
-                    </h4>
-                  </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
-                    Active
-                  </span>
-                </div>
-                <p className="text-xs text-[#8A8175] font-mono">
-                  The AI analyzes each target company&apos;s industry and automatically quotes real metrics from your production case studies:
-                </p>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                  {PORTFOLIO_PROJECTS.map((proj) => (
-                    <div
-                      key={proj.id}
-                      className="p-3.5 rounded-xl bg-[#180A0E] border border-[#2C181B] space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-mono font-bold text-white truncate max-w-[200px]">
-                          {proj.title}
-                        </span>
-                        <a
-                          href={`/work/${proj.slug}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[10px] font-mono text-[#D6334A] hover:underline flex items-center gap-0.5"
-                        >
-                          <span>Proof</span>
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                      </div>
-                      <div className="text-[11px] font-mono text-[#8A8175]">
-                        {proj.category}
-                      </div>
-                      <div className="text-[11px] font-mono text-emerald-400 bg-[#120709] px-2 py-1 rounded border border-[#2C181B]">
-                        ⚡ {proj.metrics}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-[#2C181B]">
-                <button
-                  type="button"
-                  onClick={handleSaveCampaignConfig}
-                  className="px-5 py-2.5 rounded-xl bg-[#D6334A] hover:bg-[#e0324b] text-white font-mono text-xs font-bold uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-[#D6334A]/30"
-                >
-                  Save Campaign Configuration
-                </button>
-              </div>
-            </div>
-        )}
-
-        {/* Company Intelligence Slide-Over Drawer */}
+        {/* Company Slide-over Drawer */}
         <CompanyDrawer
+          isOpen={isDrawerOpen}
           company={selectedCompany}
           contacts={drawerContacts}
           opportunities={drawerOpportunities}
           outreach={drawerOutreach}
-          isOpen={isDrawerOpen}
           onClose={() => setIsDrawerOpen(false)}
           onApproveOutreach={handleApproveOutreach}
           onMarkSentOutreach={handleMarkSentOutreach}

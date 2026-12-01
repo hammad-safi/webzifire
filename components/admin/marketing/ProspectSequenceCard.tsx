@@ -57,6 +57,9 @@ interface ProspectSequenceCardProps {
   onApproveOutreach: (outreachId: string) => Promise<void>;
   onMarkSentOutreach: (outreachId: string) => Promise<void>;
   onMarkReplied: (outreachId: string) => Promise<void>;
+  isSelected?: boolean;
+  onToggleSelect?: (key: string) => void;
+  onSendWhatsApp?: (contactName: string, phone: string | undefined, message: string) => void;
 }
 
 export function ProspectSequenceCard({
@@ -68,7 +71,10 @@ export function ProspectSequenceCard({
   onDirectSendEmail,
   onApproveOutreach,
   onMarkSentOutreach,
-  onMarkReplied
+  onMarkReplied,
+  isSelected,
+  onToggleSelect,
+  onSendWhatsApp
 }: ProspectSequenceCardProps) {
   // Active sub-tab inside the sequence card
   const [activeStep, setActiveStep] = useState<"initial_email" | "follow_up" | "linkedin">(
@@ -92,28 +98,38 @@ export function ProspectSequenceCard({
     >
       {/* Prospect Header Summary */}
       <div className="p-4 sm:p-5 border-b border-[#2C181B] flex flex-col md:flex-row items-start md:items-center justify-between gap-3 bg-[#15080B]/80">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h4 className="text-sm font-mono font-bold text-white flex items-center gap-2">
-              <span>{sequence.contactName}</span>
-              {sequence.contactTitle && (
-                <span className="text-xs font-normal text-[#B8AEA3]">
-                  ({sequence.contactTitle})
+        <div className="flex items-start gap-3">
+          {onToggleSelect && (
+            <input
+              type="checkbox"
+              checked={Boolean(isSelected)}
+              onChange={() => onToggleSelect(sequence.key)}
+              className="w-4 h-4 mt-0.5 rounded border-[#2C181B] bg-[#140A0C] text-[#D6334A] focus:ring-[#D6334A] cursor-pointer"
+              title="Select for bulk action"
+            />
+          )}
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-sm font-mono font-bold text-white flex items-center gap-2">
+                <span>{sequence.contactName}</span>
+                {sequence.contactTitle && (
+                  <span className="text-xs font-normal text-[#B8AEA3]">
+                    ({sequence.contactTitle})
+                  </span>
+                )}
+              </h4>
+              <span className="text-xs font-mono text-[#D6334A] font-semibold">
+                @ {sequence.companyName}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#8A8175]">
+              {sequence.contactEmail && (
+                <span className="flex items-center gap-1 text-[#FAF7F2]">
+                  <Mail className="w-3 h-3 text-zinc-400" />
+                  {sequence.contactEmail}
                 </span>
               )}
-            </h4>
-            <span className="text-xs font-mono text-[#D6334A] font-semibold">
-              @ {sequence.companyName}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#8A8175]">
-            {sequence.contactEmail && (
-              <span className="flex items-center gap-1 text-[#FAF7F2]">
-                <Mail className="w-3 h-3 text-zinc-400" />
-                {sequence.contactEmail}
-              </span>
-            )}
             {sequence.linkedinUrl && (
               <a
                 href={sequence.linkedinUrl}
@@ -133,6 +149,7 @@ export function ProspectSequenceCard({
             )}
           </div>
         </div>
+      </div>
 
         {/* Status Indicators & Lead Score */}
         <div className="flex flex-wrap items-center gap-2">
@@ -394,6 +411,18 @@ export function ProspectSequenceCard({
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>Launch on LinkedIn</span>
+                  </button>
+                )}
+
+                {/* Option B: Send via WhatsApp */}
+                {onSendWhatsApp && (
+                  <button
+                    type="button"
+                    onClick={() => onSendWhatsApp(sequence.contactName, (sequence as any).contactPhone, activeMsg.message_content)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-white font-mono text-xs font-semibold transition-all shadow-md shadow-emerald-700/20 cursor-pointer"
+                    title="Open message in WhatsApp Web"
+                  >
+                    <span>💬 WhatsApp</span>
                   </button>
                 )}
               </div>

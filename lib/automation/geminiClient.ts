@@ -10,16 +10,13 @@ interface PricingRate {
 
 // Conservative published Gemini API pricing (USD) for dashboard cost estimation
 const MODEL_PRICING: Record<string, PricingRate> = {
-  "gemini-3.7-flash": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
-  "gemini-3.8-flash": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
-  "gemini-3.1-pro-preview": { inputPerMillion: 1.25, outputPerMillion: 10.0 },
-  "gemini-flash-latest": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
-  "gemini-3.1-flash-lite": { inputPerMillion: 0.15, outputPerMillion: 1.25 },
-  "gemini-3-flash-preview": { inputPerMillion: 0.50, outputPerMillion: 3.0 },
-  "gemini-3.1-flash-image": { inputPerMillion: 0.50, outputPerMillion: 3.0, perImage: 0.039 },
-  "gemini-nano-banana-2.1": { inputPerMillion: 0.50, outputPerMillion: 3.0, perImage: 0.039 },
+  "gemini-2.5-flash": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
+  "gemini-2.0-flash": { inputPerMillion: 0.10, outputPerMillion: 0.40 },
+  "gemini-1.5-flash": { inputPerMillion: 0.075, outputPerMillion: 0.30 },
+  "gemini-flash-latest": { inputPerMillion: 0.10, outputPerMillion: 0.40 },
+  "gemini-1.5-pro": { inputPerMillion: 1.25, outputPerMillion: 5.0 },
+  "gemini-pro-latest": { inputPerMillion: 1.25, outputPerMillion: 5.0 },
   "gemini-2.5-flash-image": { inputPerMillion: 0.30, outputPerMillion: 2.50, perImage: 0.039 },
-  "gemini-3-pro-image": { inputPerMillion: 1.25, outputPerMillion: 10.0, perImage: 0.067 },
   "webzifire-editorial-png": { inputPerMillion: 0, outputPerMillion: 0, perImage: 0 },
 };
 
@@ -134,7 +131,7 @@ export async function callGeminiGroundedSearch(params: {
   jobType: JobType;
   articleId?: string | null;
 }): Promise<{ text: string; sources: ResearchSource[]; modelUsed: string }> {
-  const model = "gemini-3.1-flash-lite";
+  const model = "gemini-2.5-flash";
   let lastErrorMsg = "";
 
   try {
@@ -208,7 +205,12 @@ export async function callGeminiGroundedSearch(params: {
   console.log(
     `[GeminiClient] Search grounding unavailable (${lastErrorMsg.slice(0, 80)}). Synthesizing via ${model} deep architecture knowledge.`
   );
-  const fallbackModels = ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"];
+  const fallbackModels = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-flash-latest",
+  ];
   for (const fbModel of fallbackModels) {
     const startFb = Date.now();
     const urlFb = `https://generativelanguage.googleapis.com/v1beta/models/${fbModel}:generateContent`;
@@ -264,9 +266,11 @@ export async function callGeminiStructuredJson<T>(params: {
   maxOutputTokens?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   const candidateModels = [
-    "gemini-3.1-flash-lite",
-    "gemini-flash-lite-latest",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-flash-latest",
+    "gemini-1.5-pro",
   ];
 
   let lastErrorMsg = "";

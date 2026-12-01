@@ -14,9 +14,11 @@ export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
     const campaignId = body.campaign_id;
-    const batchLimit = Math.min(Math.max(body.batch_limit || 2, 1), 5); // 1-5 companies per sprint to respect execution bounds
+    // Cap single HTTP request batch to safe limit (1-10) to reliably complete well under Vercel serverless execution bounds
+    const batchLimit = Math.min(Math.max(body.batch_limit || 5, 1), 10);
+    const preset = body.preset || "general";
 
-    const sprintResult = await runProspectingSprint(campaignId, batchLimit);
+    const sprintResult = await runProspectingSprint(campaignId, batchLimit, preset);
 
     if (!sprintResult.success) {
       return NextResponse.json({

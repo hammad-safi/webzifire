@@ -41,10 +41,15 @@ export async function generateProspectOutreach(
   const prompt = `You are a world-class B2B Enterprise Business Development & Outreach copywriter for WebziFire.
 
 WebziFire Background:
-- Founder & Core Team: Senior Full-Stack Engineers & Architects
+- Founder: Hammad Khan (Senior Full-Stack Engineer & Founder)
 - Core Technologies: React, Next.js, Node.js, Express, TypeScript, PostgreSQL, MongoDB, Supabase
 - Core Services: Custom SaaS Development, Modern Web Applications, Enterprise ERP & POS systems, REST/GraphQL APIs, Engineering Team Augmentation, Bug Fixing & Code Modernization
 - Value Proposition: High-velocity, production-grade engineering without agency bloat or communication friction.
+- Email Sign-off: Always sign cold emails as:
+  Best regards,
+  Hammad Khan
+  Founder & Full-Stack Lead | WebziFire
+  inquire@webzifire.com
 
 Prospect Information:
 Company: ${candidate.name}
@@ -135,7 +140,7 @@ Output STRICT JSON matching schema:
     const firstName = contact.full_name.split(" ")[0] || contact.full_name;
     const linkedinConnect = `Hi ${firstName}, noticed your technical leadership at ${candidate.name}. Impressive work with your platform. Would love to connect and follow your updates!`;
     const meetingSnippet = shouldIncludeMeeting ? `\n\nIf you're open to a brief chat next week, feel free to pick a time here: ${meetingUrl}` : "";
-    const coldEmail = `Hi ${firstName},\n\nI came across ${candidate.name} while following engineering teams in ${candidate.industry}. Really impressed by what you're building.\n\nI lead engineering at WebziFire, where we help teams accelerate their web apps, SaaS features, and API integrations with Next.js, React, Node.js, and TypeScript.\n\n${matchedProof.proofSentence}\n\nAre you looking to augment your development team or accelerate any upcoming product initiatives?${meetingSnippet}\n\nBest regards,\nWebziFire Engineering Team`;
+    const coldEmail = `Hi ${firstName},\n\nI came across ${candidate.name} while following engineering teams in ${candidate.industry}. Really impressed by what you're building.\n\nI lead engineering at WebziFire, where we help teams accelerate their web apps, SaaS features, and API integrations with Next.js, React, Node.js, and TypeScript.\n\n${matchedProof.proofSentence}\n\nAre you looking to augment your development team or accelerate any upcoming product initiatives?${meetingSnippet}\n\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com`;
 
     return [
       {
