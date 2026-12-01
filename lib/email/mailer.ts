@@ -3,6 +3,7 @@ import net from "net";
 import crypto from "crypto";
 import { JournalArticleRecord, QualityReport } from "@/lib/automation/types";
 import { sanitizeColdEmailCopy } from "@/lib/marketing/spamShield";
+import { isResendMarketingEnabled } from "@/lib/marketing/sendGuardrails";
 
 export function isSmtpConfigured(): boolean {
   return Boolean(
@@ -1011,6 +1012,62 @@ export async function sendDirectMarketingEmail(params: {
     const rawContent = params.content || "";
     const cleanContent = sanitizeColdEmailCopy(rawContent);
 
+    const fromName = params.fromName || process.env.MARKETING_FROM_NAME || "Hammad Khan | WebziFire";
+    const replyTo = params.replyTo || "inquire@webzifire.com";
+
+    // Clean, natural executive HTML layout for primary inbox placement
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>${escapeHtml(params.subject)}</title>
+</head>
+<body style="margin:0;padding:20px;background-color:#ffffff;color:#1e1e1e;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.65;">
+  <div style="max-width:620px;white-space:pre-wrap;">
+${escapeHtml(cleanContent)}
+  </div>
+</body>
+</html>`;
+
+    // Route through Resend HTTPS API when explicitly enabled for marketing (avoids Hostinger SMTP limits)
+    if (isResendMarketingEnabled() && process.env.RESEND_API_KEY) {
+      const resendFrom =
+        params.fromEmail ||
+        process.env.MARKETING_FROM_EMAIL ||
+        process.env.RESEND_FROM_EMAIL ||
+        "inquire@webzifire.com";
+
+      const resendRes = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: `${fromName} <${resendFrom}>`,
+          to: [params.to],
+          reply_to: replyTo,
+          subject: params.subject,
+          text: cleanContent,
+          html,
+        }),
+      });
+
+      if (!resendRes.ok) {
+        const errText = await resendRes.text();
+        throw new Error(`Resend API error ${resendRes.status}: ${errText}`);
+      }
+
+      const data = await resendRes.json();
+      return {
+        success: true,
+        messageId: data.id || "resend-ok",
+        sentVia: "resend.com",
+        fromEmail: resendFrom,
+        savedToSent: false,
+      };
+    }
+
     // Prioritize dedicated Hostinger marketing credentials or fallback to standard SMTP
     const user =
       process.env.MARKETING_SMTP_USER ||
@@ -1034,22 +1091,6 @@ export async function sendDirectMarketingEmail(params: {
       params.fromEmail ||
       process.env.MARKETING_FROM_EMAIL ||
       (user && user.includes("@") ? user : "inquire@webzifire.com");
-    const fromName = params.fromName || process.env.MARKETING_FROM_NAME || "Hammad Khan | WebziFire";
-    const replyTo = params.replyTo || "inquire@webzifire.com";
-
-    // Clean, natural executive HTML layout for primary inbox placement
-    const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${escapeHtml(params.subject)}</title>
-</head>
-<body style="margin:0;padding:20px;background-color:#ffffff;color:#1e1e1e;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.65;">
-  <div style="max-width:620px;white-space:pre-wrap;">
-${escapeHtml(cleanContent)}
-  </div>
-</body>
-</html>`;
 
     const res = await dispatchEmail({
       to: params.to,
@@ -1064,7 +1105,8 @@ ${escapeHtml(cleanContent)}
 
     // Save a copy in Hostinger Webmail's "Sent" folder via IMAP APPEND so it is visible in webmail
     let savedToSent = false;
-    if (res.rawMime && pass && (host.includes("hostinger") || host.includes("titan"))) {
+    const saveImapSent = process.env.MARKETING_SAVE_IMAP_SENT !== "false";
+    if (saveImapSent && res.rawMime && pass && (host.includes("hostinger") || host.includes("titan"))) {
       const imapHost =
         process.env.MARKETING_IMAP_HOST ||
         (host.includes("titan") ? "imap.titan.email" : "imap.hostinger.com");

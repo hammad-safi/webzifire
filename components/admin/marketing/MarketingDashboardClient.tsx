@@ -67,7 +67,22 @@ export function MarketingDashboardClient() {
   const [step2ViewMode, setStep2ViewMode] = useState<"table" | "cards">("table");
   const [selectedSeqKeys, setSelectedSeqKeys] = useState<Set<string>>(new Set());
   const [bulkSending, setBulkSending] = useState(false);
-  const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number } | null>(null);
+  const [bulkProgress, setBulkProgress] = useState<{
+    current: number;
+    total: number;
+    note?: string;
+  } | null>(null);
+  const [sendQuota, setSendQuota] = useState<{
+    dailyUsed: number;
+    dailyLimit: number;
+    hourlyUsed: number;
+    hourlyLimit: number;
+    dailyRemaining: number;
+    hourlyRemaining: number;
+    minIntervalSeconds: number;
+    maxBulkBatch: number;
+    provider: string;
+  } | null>(null);
 
   // Telemetry & Data states
   const [telemetry, setTelemetry] = useState<MarketingTelemetryResponse | null>(null);
@@ -142,13 +157,14 @@ export function MarketingDashboardClient() {
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
-      const [telRes, compRes, contRes, oppRes, outRes, campRes] = await Promise.all([
+      const [telRes, compRes, contRes, oppRes, outRes, campRes, quotaRes] = await Promise.all([
         fetch("/api/admin/marketing/telemetry"),
         fetch("/api/admin/marketing/companies"),
         fetch("/api/admin/marketing/contacts"),
         fetch("/api/admin/marketing/opportunities"),
         fetch("/api/admin/marketing/outreach"),
-        fetch("/api/admin/marketing/campaigns")
+        fetch("/api/admin/marketing/campaigns"),
+        fetch("/api/admin/marketing/outreach/send")
       ]);
 
       if ([telRes, compRes, contRes, oppRes, outRes, campRes].some((r) => r.status === 401)) {
@@ -179,6 +195,10 @@ export function MarketingDashboardClient() {
       if (campRes.ok) {
         const campJson = await campRes.json();
         setCampaigns(campJson.campaigns || []);
+      }
+      if (quotaRes.ok) {
+        const quotaJson = await quotaRes.json();
+        if (quotaJson.quota) setSendQuota(quotaJson.quota);
       }
     } catch (err) {
       console.error("Failed loading marketing data:", err);
@@ -394,14 +414,14 @@ export function MarketingDashboardClient() {
     }
   };
 
-  // Direct Email Sending via Hostinger SMTP
-  const handleDirectSendEmail = async (outreachId: string) => {
+  // Direct Email Sending via Guarded SMTP / Resend
+  const handleDirectSendEmail = async (outreachId: string, confirmUnverified = false) => {
     setSendingEmailId(outreachId);
     try {
       const res = await fetch("/api/admin/marketing/outreach/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: outreachId })
+        body: JSON.stringify({ id: outreachId, confirm_unverified: confirmUnverified })
       });
       const text = await res.text();
       let json: any = {};
@@ -410,6 +430,18 @@ export function MarketingDashboardClient() {
       } catch {
         throw new Error(text.slice(0, 150) || "Invalid server response");
       }
+      if (json.quota) setSendQuota(json.quota);
+
+      if (!res.ok && json.requires_confirmation && !confirmUnverified) {
+        const ok = window.confirm(
+          `${json.error}\n\nClick OK to manually override and send ONLY to this single contact, or Cancel to Edit/verify the address first.`
+        );
+        if (ok) {
+          return await handleDirectSendEmail(outreachId, true);
+        }
+        return;
+      }
+
       if (!res.ok || !json.success) {
         setBanner({ type: "err", text: json.error || "Failed to deliver email via SMTP." });
       } else {
@@ -430,47 +462,123 @@ export function MarketingDashboardClient() {
     }
   };
 
-  // Bulk Send Selected Sequences
+  const getSequenceTargetEmailMsg = (grp: ProspectSequenceGroup) =>
+    grp.hasFollowUpDue && grp.followUpEmail
+      ? grp.followUpEmail
+      : grp.initialEmail?.status === "sent" && grp.followUpEmail
+      ? grp.followUpEmail
+      : grp.initialEmail;
+
+  const isSequenceBulkEligible = (grp: ProspectSequenceGroup) => {
+    const targetMsg = getSequenceTargetEmailMsg(grp);
+    return (
+      Boolean(grp.contactEmail) &&
+      grp.contactEmailStatus === "verified" &&
+      Boolean(targetMsg) &&
+      targetMsg?.status !== "sent" &&
+      targetMsg?.status !== "replied"
+    );
+  };
+
+  // Safe Bulk Send Selected Sequences (Verified-only + Pacing + Circuit Breaker)
   const handleBulkSend = async () => {
     if (selectedSeqKeys.size === 0) return;
-    setBulkSending(true);
+
+    const maxBatch = sendQuota?.maxBulkBatch ?? 5;
+    const minInterval = sendQuota?.minIntervalSeconds ?? 20;
     const keys = Array.from(selectedSeqKeys);
-    setBulkProgress({ current: 0, total: keys.length });
+    const eligibleGroups = keys
+      .map((k) => sequenceGroups.find((g) => g.key === k))
+      .filter((grp): grp is ProspectSequenceGroup => Boolean(grp && isSequenceBulkEligible(grp)));
+
+    const skippedUnverifiedOrSent = keys.length - eligibleGroups.length;
+
+    if (eligibleGroups.length === 0) {
+      setBanner({
+        type: "err",
+        text: "No eligible VERIFIED unsent email contacts in selection. Unverified/guessed addresses are blocked from bulk send to protect inquire@webzifire.com from Hostinger suspension."
+      });
+      return;
+    }
+
+    const cappedBatch = eligibleGroups.slice(0, maxBatch);
+    const extraSkipped = eligibleGroups.length - cappedBatch.length;
+
+    setBulkSending(true);
+    setBulkProgress({
+      current: 0,
+      total: cappedBatch.length,
+      note: `Verified-only safe mode (${minInterval}s pacing)`
+    });
+
     let successCount = 0;
     let failCount = 0;
     let firstError = "";
+    let haltedEarly = false;
 
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      const grp = sequenceGroups.find((g) => g.key === key);
-      const outreachId = grp?.initialEmail?.id;
-      if (outreachId && grp?.initialEmail?.status !== "sent") {
-        try {
-          const res = await fetch("/api/admin/marketing/outreach/send", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: outreachId })
-          });
-          if (res.ok) {
-            successCount++;
-          } else {
-            failCount++;
-            const errJson = await res.json().catch(() => ({}));
-            if (!firstError && errJson?.error) firstError = errJson.error;
-          }
-        } catch (err: any) {
+    for (let i = 0; i < cappedBatch.length; i++) {
+      const grp = cappedBatch[i];
+      const targetMsg = getSequenceTargetEmailMsg(grp);
+      if (!targetMsg) continue;
+
+      setBulkProgress({
+        current: i + 1,
+        total: cappedBatch.length,
+        note: `Sending to ${grp.contactEmail}...`
+      });
+
+      try {
+        const res = await fetch("/api/admin/marketing/outreach/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: targetMsg.id, is_bulk: true })
+        });
+        const resJson = await res.json().catch(() => ({}));
+        if (resJson.quota) setSendQuota(resJson.quota);
+
+        if (res.ok && resJson.success) {
+          successCount++;
+        } else {
           failCount++;
-          if (!firstError && err?.message) firstError = err.message;
+          if (!firstError && resJson?.error) firstError = resJson.error;
+
+          if (resJson?.abort_bulk || res.status === 503 || (res.status === 429 && !resJson?.retry_after_seconds)) {
+            haltedEarly = true;
+            break;
+          }
         }
+      } catch (err: any) {
+        failCount++;
+        if (!firstError && err?.message) firstError = err.message;
       }
-      setBulkProgress({ current: i + 1, total: keys.length });
-      // 400ms pause to keep Hostinger SMTP connection safe
-      await new Promise((r) => setTimeout(r, 400));
+
+      if (i < cappedBatch.length - 1 && !haltedEarly) {
+        const waitSec = minInterval + 1;
+        setBulkProgress({
+          current: i + 1,
+          total: cappedBatch.length,
+          note: `Cooling ${waitSec}s to protect Hostinger SMTP...`
+        });
+        await new Promise((r) => setTimeout(r, waitSec * 1000));
+      }
+    }
+
+    const skipNotes: string[] = [];
+    if (skippedUnverifiedOrSent > 0) {
+      skipNotes.push(`${skippedUnverifiedOrSent} unverified/sent skipped`);
+    }
+    if (extraSkipped > 0) {
+      skipNotes.push(`${extraSkipped} deferred (max ${maxBatch}/batch safety cap)`);
+    }
+    if (haltedEarly) {
+      skipNotes.push("batch halted immediately by anti-suspension circuit breaker");
     }
 
     setBanner({
-      type: successCount > 0 ? "ok" : "err",
-      text: `Bulk dispatch finished: ${successCount} emails delivered (${failCount} failed)${firstError ? ` — ${firstError}` : "."}`
+      type: successCount > 0 && !haltedEarly ? "ok" : "err",
+      text: `Safe dispatch finished: ${successCount} sent (${failCount} failed${
+        skipNotes.length ? `, ${skipNotes.join("; ")}` : ""
+      })${firstError ? ` — ${firstError}` : "."}`
     });
     setSelectedSeqKeys(new Set());
     setBulkSending(false);
@@ -704,13 +812,26 @@ export function MarketingDashboardClient() {
     });
   }, [sequenceGroups, sequenceFilter]);
 
-  // Multi-select helpers
+  // Multi-select helpers (selects ONLY verified unsent contacts, capped to safe batch limit)
+  const eligibleFilteredSequences = useMemo(
+    () => filteredSequences.filter((s) => isSequenceBulkEligible(s)),
+    [filteredSequences]
+  );
+
   const handleToggleSelectAll = () => {
-    if (selectedSeqKeys.size === filteredSequences.length) {
+    const maxBatch = sendQuota?.maxBulkBatch ?? 5;
+    if (selectedSeqKeys.size > 0) {
       setSelectedSeqKeys(new Set());
-    } else {
-      setSelectedSeqKeys(new Set(filteredSequences.map((s) => s.key)));
+      return;
     }
+    if (eligibleFilteredSequences.length === 0) {
+      setBanner({
+        type: "err",
+        text: "No verified unsent leads in this view. Click Edit on any prospect to verify/add their email before bulk sending."
+      });
+      return;
+    }
+    setSelectedSeqKeys(new Set(eligibleFilteredSequences.slice(0, maxBatch).map((s) => s.key)));
   };
 
   const handleToggleSelectKey = (key: string) => {
@@ -1256,75 +1377,111 @@ export function MarketingDashboardClient() {
         {activeStepTab === "step2_review" && (
           <div className="space-y-4">
             {/* Header & Bulk Action Bar */}
-            <div className="p-5 rounded-2xl bg-[#120709] border border-[#2C181B] flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h3 className="text-lg font-mono font-bold text-white flex items-center gap-2">
-                  <span>Outreach Review &amp; Dispatch Desk</span>
-                  {followUpsDueCount > 0 && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 animate-pulse">
-                      {followUpsDueCount} Follow-Ups Due
-                    </span>
-                  )}
-                </h3>
-                <p className="text-xs text-[#8A8175] font-mono">
-                  Personalized cold email &amp; LinkedIn connection drafts. Review, edit, and deliver natively via Hostinger SMTP.
-                </p>
-              </div>
+            <div className="p-5 rounded-2xl bg-[#120709] border border-[#2C181B] flex flex-col gap-4">
+              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="text-lg font-mono font-bold text-white flex items-center gap-2">
+                    <span>Outreach Review &amp; Dispatch Desk</span>
+                    {followUpsDueCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 animate-pulse">
+                        {followUpsDueCount} Follow-Ups Due
+                      </span>
+                    )}
+                  </h3>
+                  <p className="text-xs text-[#8A8175] font-mono">
+                    Personalized cold email &amp; LinkedIn connection drafts. Verified-only bulk dispatch with Hostinger anti-suspension pacing.
+                  </p>
+                </div>
 
-              {/* Bulk Actions Controls */}
-              <div className="flex flex-wrap items-center gap-2">
-                {draftsWithCalCount > 0 && (
+                {/* Bulk Actions Controls */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {draftsWithCalCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleStripMeetingLinks}
+                      disabled={strippingCal}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 text-xs font-mono text-amber-200 cursor-pointer disabled:opacity-50"
+                    >
+                      {strippingCal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                      <span>Strip Old cal.com Links ({draftsWithCalCount})</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
-                    onClick={handleStripMeetingLinks}
-                    disabled={strippingCal}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 text-xs font-mono text-amber-200 cursor-pointer disabled:opacity-50"
+                    onClick={handleToggleSelectAll}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A0C10] border border-[#2C181B] hover:border-zinc-500 text-xs font-mono text-[#D6CEC5] cursor-pointer"
+                    title="Selects only verified unsent leads up to safe batch cap"
                   >
-                    {strippingCal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                    <span>Strip Old cal.com Links ({draftsWithCalCount})</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleToggleSelectAll}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A0C10] border border-[#2C181B] hover:border-zinc-500 text-xs font-mono text-[#D6CEC5] cursor-pointer"
-                >
-                  {selectedSeqKeys.size === filteredSequences.length && filteredSequences.length > 0 ? (
-                    <>
-                      <CheckSquare className="w-3.5 h-3.5 text-[#D6334A]" />
-                      <span>Deselect All</span>
-                    </>
-                  ) : (
-                    <>
-                      <Square className="w-3.5 h-3.5" />
-                      <span>Select All ({filteredSequences.length})</span>
-                    </>
-                  )}
-                </button>
-
-                {selectedSeqKeys.size > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleBulkSend}
-                    disabled={bulkSending}
-                    className="inline-flex items-center gap-2 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold shadow-lg shadow-emerald-600/30 cursor-pointer disabled:opacity-50 transition-all"
-                  >
-                    {bulkSending ? (
+                    {selectedSeqKeys.size > 0 ? (
                       <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>
-                          Delivering ({bulkProgress?.current || 0}/{bulkProgress?.total || 0})...
-                        </span>
+                        <CheckSquare className="w-3.5 h-3.5 text-[#D6334A]" />
+                        <span>Clear Selection ({selectedSeqKeys.size})</span>
                       </>
                     ) : (
                       <>
-                        <Send className="w-3.5 h-3.5" />
-                        <span>Approve &amp; Send Selected ({selectedSeqKeys.size})</span>
+                        <Square className="w-3.5 h-3.5" />
+                        <span>
+                          Select Verified ({eligibleFilteredSequences.length}, max {sendQuota?.maxBulkBatch ?? 5})
+                        </span>
                       </>
                     )}
                   </button>
-                )}
+
+                  {selectedSeqKeys.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleBulkSend}
+                      disabled={bulkSending}
+                      className="inline-flex items-center gap-2 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold shadow-lg shadow-emerald-600/30 cursor-pointer disabled:opacity-50 transition-all"
+                    >
+                      {bulkSending ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>
+                            {bulkProgress?.note
+                              ? `(${bulkProgress.current}/${bulkProgress.total}) ${bulkProgress.note}`
+                              : `Delivering (${bulkProgress?.current || 0}/${bulkProgress?.total || 0})...`}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Safe Send Selected ({selectedSeqKeys.size})</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Anti-Suspension & Deliverability Quota Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#2C181B]/70 text-[11px] font-mono">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {sendQuota?.provider === "resend"
+                        ? "Resend API Active"
+                        : "Hostinger Anti-Suspension Shield ON"}
+                    </span>
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-[#180A0E] border border-[#2C181B] text-[#D6CEC5]">
+                    Daily Quota:{" "}
+                    <strong className={sendQuota && sendQuota.dailyRemaining <= 2 ? "text-amber-300" : "text-white"}>
+                      {sendQuota ? `${sendQuota.dailyUsed}/${sendQuota.dailyLimit}` : "0/15"}
+                    </strong>
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-[#180A0E] border border-[#2C181B] text-[#D6CEC5]">
+                    Hourly:{" "}
+                    <strong className={sendQuota && sendQuota.hourlyRemaining <= 1 ? "text-amber-300" : "text-white"}>
+                      {sendQuota ? `${sendQuota.hourlyUsed}/${sendQuota.hourlyLimit}` : "0/6"}
+                    </strong>
+                  </span>
+                </div>
+                <span className="text-[#8A8175]">
+                  Verified-only bulk • Max {sendQuota?.maxBulkBatch ?? 5}/batch • {sendQuota?.minIntervalSeconds ?? 20}s safe spacing • 7d company dedupe
+                </span>
               </div>
             </div>
 

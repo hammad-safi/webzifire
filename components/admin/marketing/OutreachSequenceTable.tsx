@@ -104,8 +104,10 @@ export function OutreachSequenceTable({
                   )
                 : null;
 
+              const isBounced = seq.contactEmailStatus === "bounced";
               const canSendEmail =
                 Boolean(seq.contactEmail) &&
+                !isBounced &&
                 Boolean(targetEmailMsg) &&
                 targetEmailMsg?.status !== "sent" &&
                 targetEmailMsg?.status !== "replied";
@@ -173,6 +175,13 @@ export function OutreachSequenceTable({
                           {seq.contactEmailStatus === "verified" ? (
                             <span className="px-1.5 py-0.2 rounded text-[9px] uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                               Verified
+                            </span>
+                          ) : seq.contactEmailStatus === "bounced" ? (
+                            <span
+                              className="px-1.5 py-0.2 rounded text-[9px] uppercase bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                              title="Hard bounce detected — click Edit to replace email before sending"
+                            >
+                              Bounced
                             </span>
                           ) : (
                             <span
@@ -286,9 +295,11 @@ export function OutreachSequenceTable({
                           title={
                             !seq.contactEmail
                               ? "Click Edit to add recipient email first"
+                              : isBounced
+                              ? "Email previously bounced — click Edit to replace it"
                               : seq.hasFollowUpDue
-                              ? "Send Follow-Up via Hostinger SMTP"
-                              : "Send Cold Email via Hostinger SMTP"
+                              ? "Send Follow-Up via safe guarded SMTP"
+                              : "Send Cold Email via safe guarded SMTP"
                           }
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-mono font-bold cursor-pointer disabled:opacity-45"
                         >

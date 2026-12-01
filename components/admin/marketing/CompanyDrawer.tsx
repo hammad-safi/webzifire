@@ -117,15 +117,21 @@ export function CompanyDrawer({
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const handleSendEmail = async (outreachId: string) => {
+  const handleSendEmail = async (outreachId: string, confirmUnverified = false) => {
     setSendingEmailId(outreachId);
     try {
       const res = await fetch("/api/admin/marketing/outreach/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: outreachId })
+        body: JSON.stringify({ id: outreachId, confirm_unverified: confirmUnverified })
       });
       const json = await res.json();
+      if (!res.ok && json.requires_confirmation && !confirmUnverified) {
+        if (window.confirm(`${json.error}\n\nSend anyway to this single contact?`)) {
+          return await handleSendEmail(outreachId, true);
+        }
+        return;
+      }
       if (!res.ok || !json.success) {
         alert(json.error || "Failed to deliver email.");
       } else {

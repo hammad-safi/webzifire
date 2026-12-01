@@ -257,6 +257,13 @@ export function ProspectSequenceCard({
                     <span className="px-1.5 py-0.2 rounded text-[9px] uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                       Verified
                     </span>
+                  ) : effectiveEmailStatus === "bounced" ? (
+                    <span
+                      className="px-1.5 py-0.2 rounded text-[9px] uppercase bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                      title="Previously bounced — edit and replace with a valid email before sending"
+                    >
+                      Bounced
+                    </span>
                   ) : (
                     <span
                       className="px-1.5 py-0.2 rounded text-[9px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30"
@@ -619,8 +626,18 @@ export function ProspectSequenceCard({
                   <button
                     type="button"
                     onClick={() => onDirectSendEmail(activeMsg.id)}
-                    disabled={sendingEmailId === activeMsg.id || !effectiveEmail}
-                    title={!effectiveEmail ? "Add a recipient email via Edit Text first" : "Send via Hostinger SMTP"}
+                    disabled={
+                      sendingEmailId === activeMsg.id ||
+                      !effectiveEmail ||
+                      effectiveEmailStatus === "bounced"
+                    }
+                    title={
+                      !effectiveEmail
+                        ? "Add a recipient email via Edit Text first"
+                        : effectiveEmailStatus === "bounced"
+                        ? "Email previously bounced — edit to replace before sending"
+                        : "Send via safe guarded SMTP"
+                    }
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold transition-all shadow-md shadow-emerald-600/20 cursor-pointer disabled:opacity-50"
                   >
                     {sendingEmailId === activeMsg.id ? (
