@@ -1303,6 +1303,16 @@ export function MarketingDashboardClient() {
                     isSelected={selectedSeqKeys.has(seq.key)}
                     onToggleSelect={handleToggleSelectKey}
                     onSendWhatsApp={handleSendWhatsApp}
+                    onOutreachUpdated={(outreachId, updatedSubject, updatedContent) => {
+                      setOutreachList((prev) =>
+                        prev.map((item) =>
+                          item.id === outreachId
+                            ? { ...item, subject: updatedSubject, message_content: updatedContent }
+                            : item
+                        )
+                      );
+                      setBanner({ type: "ok", text: "Outreach draft saved! Ready to send." });
+                    }}
                     onCopyText={copyText}
                     onLaunchLinkedIn={handleLaunchLinkedIn}
                     onDirectSendEmail={handleDirectSendEmail}

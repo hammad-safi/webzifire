@@ -13,7 +13,10 @@ import {
   ExternalLink,
   Loader2,
   Sparkles,
-  ShieldCheck
+  ShieldCheck,
+  Pencil,
+  Save,
+  X
 } from "lucide-react";
 import { OutreachRecord } from "@/lib/marketing/types";
 import { auditEmailSpamShield } from "@/lib/marketing/spamShield";
@@ -60,6 +63,7 @@ interface ProspectSequenceCardProps {
   isSelected?: boolean;
   onToggleSelect?: (key: string) => void;
   onSendWhatsApp?: (contactName: string, phone: string | undefined, message: string) => void;
+  onOutreachUpdated?: (outreachId: string, updatedSubject: string | null, updatedContent: string) => void;
 }
 
 export function ProspectSequenceCard({
@@ -74,19 +78,96 @@ export function ProspectSequenceCard({
   onMarkReplied,
   isSelected,
   onToggleSelect,
-  onSendWhatsApp
+  onSendWhatsApp,
+  onOutreachUpdated
 }: ProspectSequenceCardProps) {
   // Active sub-tab inside the sequence card
   const [activeStep, setActiveStep] = useState<"initial_email" | "follow_up" | "linkedin">(
     sequence.hasFollowUpDue && sequence.followUpEmail ? "follow_up" : "initial_email"
   );
 
-  const activeMsg: OutreachRecord | undefined =
+  // Inline editing state
+  const [isEditing, setIsEditing] = useState(false);
+  const [draftSubject, setDraftSubject] = useState("");
+  const [draftBody, setDraftBody] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [localEdits, setLocalEdits] = useState<Record<string, { subject: string | null; message_content: string }>>({});
+
+  const rawActiveMsg: OutreachRecord | undefined =
     activeStep === "initial_email"
       ? sequence.initialEmail
       : activeStep === "follow_up"
       ? sequence.followUpEmail
       : sequence.linkedinMessage;
+
+  const activeMsg: OutreachRecord | undefined = rawActiveMsg
+    ? {
+        ...rawActiveMsg,
+        subject:
+          localEdits[rawActiveMsg.id] !== undefined
+            ? localEdits[rawActiveMsg.id].subject
+            : rawActiveMsg.subject,
+        message_content:
+          localEdits[rawActiveMsg.id] !== undefined
+            ? localEdits[rawActiveMsg.id].message_content
+            : rawActiveMsg.message_content
+      }
+    : undefined;
+
+  const handleStartEdit = () => {
+    if (!activeMsg) return;
+    setDraftSubject(activeMsg.subject || "");
+    setDraftBody(activeMsg.message_content || "");
+    setEditError(null);
+    setIsEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setEditError(null);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!activeMsg) return;
+    if (!draftBody.trim()) {
+      setEditError("Message content cannot be empty.");
+      return;
+    }
+
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const nextSubject = activeMsg.channel === "email" ? draftSubject.trim() : null;
+      const nextBody = draftBody.trim();
+      const res = await fetch("/api/admin/marketing/outreach", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: activeMsg.id,
+          subject: nextSubject,
+          message_content: nextBody
+        })
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setEditError(json?.error || "Failed to save message changes.");
+        return;
+      }
+
+      setLocalEdits((prev) => ({
+        ...prev,
+        [activeMsg.id]: { subject: nextSubject, message_content: nextBody }
+      }));
+      setIsEditing(false);
+      onOutreachUpdated?.(activeMsg.id, nextSubject, nextBody);
+    } catch (err: any) {
+      setEditError(err?.message || "Network error saving changes.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   return (
     <div
@@ -187,7 +268,10 @@ export function ProspectSequenceCard({
         {sequence.initialEmail && (
           <button
             type="button"
-            onClick={() => setActiveStep("initial_email")}
+            onClick={() => {
+              setActiveStep("initial_email");
+              setIsEditing(false);
+            }}
             className={`py-2.5 px-3.5 border-b-2 font-medium transition-colors flex items-center gap-2 cursor-pointer ${
               activeStep === "initial_email"
                 ? "border-[#D6334A] text-white font-bold bg-[#1A0C10]"
@@ -211,7 +295,10 @@ export function ProspectSequenceCard({
         {sequence.followUpEmail && (
           <button
             type="button"
-            onClick={() => setActiveStep("follow_up")}
+            onClick={() => {
+              setActiveStep("follow_up");
+              setIsEditing(false);
+            }}
             className={`py-2.5 px-3.5 border-b-2 font-medium transition-colors flex items-center gap-2 cursor-pointer ${
               activeStep === "follow_up"
                 ? "border-[#D6334A] text-white font-bold bg-[#1A0C10]"
@@ -241,7 +328,10 @@ export function ProspectSequenceCard({
         {sequence.linkedinMessage && (
           <button
             type="button"
-            onClick={() => setActiveStep("linkedin")}
+            onClick={() => {
+              setActiveStep("linkedin");
+              setIsEditing(false);
+            }}
             className={`py-2.5 px-3.5 border-b-2 font-medium transition-colors flex items-center gap-2 cursor-pointer ${
               activeStep === "linkedin"
                 ? "border-[#D6334A] text-white font-bold bg-[#1A0C10]"
@@ -295,15 +385,36 @@ export function ProspectSequenceCard({
         {activeMsg ? (
           <>
             {/* Subject (for email) */}
-            {activeMsg.subject && (
-              <div className="text-xs font-mono text-[#FAF7F2] bg-[#180A0E] p-2.5 rounded-xl border border-[#2C181B]">
-                <strong className="text-[#8A8175]">Subject:</strong> {activeMsg.subject}
-              </div>
+            {activeMsg.channel === "email" && (
+              isEditing ? (
+                <div className="space-y-1">
+                  <label className="text-[10px] font-mono uppercase text-[#8A8175] block">
+                    Email Subject Line:
+                  </label>
+                  <input
+                    type="text"
+                    value={draftSubject}
+                    onChange={(e) => setDraftSubject(e.target.value)}
+                    placeholder="Enter email subject..."
+                    className="w-full p-2.5 rounded-xl bg-[#180A0E] border border-[#D6334A]/60 text-xs font-mono text-white focus:outline-none focus:border-[#D6334A]"
+                  />
+                </div>
+              ) : (
+                activeMsg.subject && (
+                  <div className="text-xs font-mono text-[#FAF7F2] bg-[#180A0E] p-2.5 rounded-xl border border-[#2C181B] flex items-center justify-between gap-2">
+                    <div>
+                      <strong className="text-[#8A8175]">Subject:</strong> {activeMsg.subject}
+                    </div>
+                  </div>
+                )
+              )
             )}
 
-            {/* Idea 5: Email Spam & Bounce Shield deliverability score */}
+            {/* Idea 5: Email Spam & Bounce Shield deliverability score (updates live while editing) */}
             {activeMsg.channel === "email" && (() => {
-              const shield = auditEmailSpamShield(sequence.contactEmail, activeMsg.subject, activeMsg.message_content);
+              const liveSubject = isEditing ? draftSubject : activeMsg.subject;
+              const liveBody = isEditing ? draftBody : activeMsg.message_content;
+              const shield = auditEmailSpamShield(sequence.contactEmail, liveSubject, liveBody);
               return (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#14080B] border border-[#2C181B] text-[11px] font-mono">
                   <div className="flex items-center gap-1.5">
@@ -330,16 +441,53 @@ export function ProspectSequenceCard({
               );
             })()}
 
-            {/* Message Body */}
-            <div className="p-4 rounded-xl bg-[#180A0E] border border-[#2C181B] text-xs text-[#FAF7F2] whitespace-pre-wrap leading-relaxed font-sans">
-              {activeMsg.message_content}
-            </div>
+            {/* Message Body (Editable or Preview) */}
+            {isEditing ? (
+              <div className="space-y-2">
+                <label className="text-[10px] font-mono uppercase text-[#8A8175] block">
+                  Message Content (Editable):
+                </label>
+                <textarea
+                  rows={8}
+                  value={draftBody}
+                  onChange={(e) => setDraftBody(e.target.value)}
+                  className="w-full p-4 rounded-xl bg-[#180A0E] border border-[#D6334A]/60 text-xs text-[#FAF7F2] leading-relaxed font-sans focus:outline-none focus:border-[#D6334A] resize-y"
+                />
+                {editError && (
+                  <p className="text-xs font-mono text-rose-400">{editError}</p>
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSaveEdit}
+                    disabled={savingEdit}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#D6334A] hover:bg-[#e0324b] text-white font-mono text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingEdit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    <span>{savingEdit ? "Saving..." : "Save Changes"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelEdit}
+                    disabled={savingEdit}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C0D11] border border-[#2C181B] text-[#B8AEA3] hover:text-white font-mono text-xs cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Cancel</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-[#180A0E] border border-[#2C181B] text-xs text-[#FAF7F2] whitespace-pre-wrap leading-relaxed font-sans">
+                {activeMsg.message_content}
+              </div>
+            )}
 
             {/* Sequence Status Hint */}
             <div className="text-[11px] font-mono text-[#8A8175] flex items-center justify-between">
               {activeStep === "initial_email" ? (
                 <span>
-                  💡 <strong>Recommendation:</strong> Send this initial email today. Once sent, the 4-day follow-up timer will start automatically.
+                  💡 <strong>Recommendation:</strong> Edit or send this email when ready. Once sent, the 4-day follow-up timer starts automatically.
                 </span>
               ) : activeStep === "follow_up" ? (
                 <span>
@@ -361,6 +509,17 @@ export function ProspectSequenceCard({
             {/* Actions Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#2C181B]/60">
               <div className="flex flex-wrap items-center gap-2">
+                {!isEditing && activeMsg.status !== "sent" && (
+                  <button
+                    type="button"
+                    onClick={handleStartEdit}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1C0D11] border border-[#D6334A]/40 hover:border-[#D6334A] text-xs font-mono text-[#FAF7F2] hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-[#D6334A]" />
+                    <span>Edit Text</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => onCopyText(activeMsg.message_content, activeMsg.id)}

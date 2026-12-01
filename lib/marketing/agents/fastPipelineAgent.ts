@@ -64,19 +64,15 @@ interface RawUnifiedGeminiResponse {
 }
 
 function buildDeterministicBundle(
-  candidate: DiscoveredCompanyCandidate,
-  meetingUrl: string,
-  includeMeeting: boolean
+  candidate: DiscoveredCompanyCandidate
 ): UnifiedProspectBundle {
   const matchedProof = matchPortfolioProof(candidate.industry, candidate.discovery_reason, ["React", "Next.js", "TypeScript"]);
   const domain = candidate.domain;
   const score = 78;
   const priority: LeadPriority = calculateLeadPriority(score);
-  const meetingSnippet = includeMeeting
-    ? `\n\nIf you're open to a quick 10-minute chat next week, feel free to pick a slot here: ${meetingUrl}`
-    : `\n\nWould you be open to a quick 10-minute chat next week?`;
+  const asyncCta = `\n\nIf this aligns with anything on your current engineering roadmap, happy to share a quick technical breakdown or relevant examples here.`;
 
-  const coldBody = `Hi Team,\n\nI came across ${candidate.name} while looking at fast-growing teams in ${candidate.industry}. ${candidate.discovery_reason}.\n\nI run engineering at WebziFire, where we help product teams ship faster with React, Next.js, Node.js, and PostgreSQL without agency overhead.\n\n${matchedProof.proofSentence}${meetingSnippet}\n\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com`;
+  const coldBody = `Hi Team,\n\nI came across ${candidate.name} while looking at fast-growing teams in ${candidate.industry}. ${candidate.discovery_reason}.\n\nI run engineering at WebziFire, where we help product teams ship faster with React, Next.js, Node.js, and PostgreSQL without agency overhead.\n\n${matchedProof.proofSentence}${asyncCta}\n\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com`;
 
   const followUpBody = `Hi Team,\n\nJust floating this back up in case my previous note got buried. Happy to share a brief technical audit or architecture ideas for ${candidate.name}'s web platform if helpful.\n\nBest regards,\nHammad Khan\nWebziFire`;
 
@@ -179,8 +175,6 @@ export async function analyzeAndPitchCompanyFast(
     candidate.discovery_reason,
     campaign.tech_keywords
   );
-  const meetingUrl = campaign.meeting_booking_url || "https://cal.com/webzifire";
-  const includeMeeting = campaign.include_meeting_link !== false;
 
   const prompt = `You are WebziFire's Autonomous B2B Prospecting & Outreach Engine.
 Founder: Hammad Khan | Email: inquire@webzifire.com | Stack: React, Next.js, Node.js, TypeScript, PostgreSQL, Supabase.
@@ -196,8 +190,6 @@ Target Company:
 Matched WebziFire Portfolio Proof to weave naturally into the cold email (1 concise sentence):
 "${matchedProof.proofSentence}"
 
-Meeting Link: ${includeMeeting ? meetingUrl : "N/A"}
-
 TASK: Output ONE concise JSON object covering:
 1. Company research summary, likely tech stack, 2-3 growth signals, 2-3 engineering needs.
 2. ICP Lead Score (0-100) + confidence_score + score_rationale.
@@ -206,8 +198,8 @@ TASK: Output ONE concise JSON object covering:
 5. 3 outreach drafts:
    - linkedin_note (<280 chars, friendly, zero links, no pitch)
    - cold_email_subject (3-6 words, lowercase/sentence case, no spam words or ALL CAPS)
-   - cold_email_body (65-95 words, plain friendly English, zero buzzwords like "synergy/bespoke/revolutionize", weave in the portfolio proof sentence, end with ${includeMeeting ? meetingUrl : "a soft chat question"}, sign off strictly as:\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com)
-   - follow_up_subject & follow_up_body (short 40-word gentle Day-4 bump signed by Hammad Khan | WebziFire).
+   - cold_email_body (65-95 words, plain friendly English, zero buzzwords like "synergy/bespoke/revolutionize", weave in the portfolio proof sentence, DO NOT arrange or propose calls/meetings or include booking/calendar links—instead end with a simple low-pressure async offer like "Happy to share a quick technical breakdown or examples if helpful—just reply here.", sign off strictly as:\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com)
+   - follow_up_subject & follow_up_body (short 40-word gentle Day-4 bump, zero meeting links, signed by Hammad Khan | WebziFire).
 
 Output STRICT JSON:
 {
@@ -278,10 +270,10 @@ Output STRICT JSON:
     });
 
     if (!data) {
-      return buildDeterministicBundle(candidate, meetingUrl, includeMeeting);
+      return buildDeterministicBundle(candidate);
     }
 
-    const fallback = buildDeterministicBundle(candidate, meetingUrl, includeMeeting);
+    const fallback = buildDeterministicBundle(candidate);
     const score = Math.max(0, Math.min(100, Math.round(data.lead_score ?? 78)));
     const priority = calculateLeadPriority(score);
 
@@ -365,6 +357,6 @@ Output STRICT JSON:
     };
   } catch (err) {
     console.warn(`[FastPipelineAgent] Fallback triggered for ${candidate.name}:`, err instanceof Error ? err.message : String(err));
-    return buildDeterministicBundle(candidate, meetingUrl, includeMeeting);
+    return buildDeterministicBundle(candidate);
   }
 }

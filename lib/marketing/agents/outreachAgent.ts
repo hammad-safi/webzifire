@@ -78,13 +78,9 @@ AUTHENTIC SOCIAL PROOF (Idea 3 - Production Case Study Match):
 - Recommended Proof Sentence: "${matchedProof.proofSentence}"
 - Instruction: Naturally integrate a 1-sentence reference to this relevant project in the Cold Email and Follow-Up to provide concrete social proof.
 
-MEETING SCHEDULING LINK (Idea 4):
-${
-  shouldIncludeMeeting
-    ? `- Booking URL: ${meetingUrl}
-- Instruction: End the Cold Email and Follow-Up with a frictionless, polite CTA offering them to pick a 10-15 min slot directly at ${meetingUrl} (e.g., "If you're open to a brief chat next week, feel free to pick a time here: ${meetingUrl}, or let me know what day works best for you.").`
-    : `- Instruction: End with a lightweight, low-pressure question (e.g., "Would you be open to a 10-minute chat next week, or should I send a quick code sample/case study?").`
-}
+CALL-TO-ACTION RULE (STRICT):
+- DO NOT arrange meetings, propose video calls, or include any calendar/booking links.
+- End with a lightweight, zero-pressure async question (e.g., "If you'd like, I can share a quick technical breakdown or code sample—just let me know.").
 
 Outreach Principles:
 1. SIMPLE, EASY ENGLISH (STRICT): Write in plain, friendly, conversational English. Never use complex words or corporate buzzwords (STRICTLY NO "synergy", "bespoke", "paradigm", "cutting-edge", "revolutionize", "spearheading", "holistic", "streamline").
@@ -139,8 +135,7 @@ Output STRICT JSON matching schema:
 
     const firstName = contact.full_name.split(" ")[0] || contact.full_name;
     const linkedinConnect = `Hi ${firstName}, noticed your technical leadership at ${candidate.name}. Impressive work with your platform. Would love to connect and follow your updates!`;
-    const meetingSnippet = shouldIncludeMeeting ? `\n\nIf you're open to a brief chat next week, feel free to pick a time here: ${meetingUrl}` : "";
-    const coldEmail = `Hi ${firstName},\n\nI came across ${candidate.name} while following engineering teams in ${candidate.industry}. Really impressed by what you're building.\n\nI lead engineering at WebziFire, where we help teams accelerate their web apps, SaaS features, and API integrations with Next.js, React, Node.js, and TypeScript.\n\n${matchedProof.proofSentence}\n\nAre you looking to augment your development team or accelerate any upcoming product initiatives?${meetingSnippet}\n\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com`;
+    const coldEmail = `Hi ${firstName},\n\nI came across ${candidate.name} while following engineering teams in ${candidate.industry}. Really impressed by what you're building.\n\nI lead engineering at WebziFire, where we help teams accelerate their web apps, SaaS features, and API integrations with Next.js, React, Node.js, and TypeScript.\n\n${matchedProof.proofSentence}\n\nAre you looking to augment your development team or accelerate any upcoming product initiatives? Happy to share a quick breakdown or relevant examples here if helpful.\n\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com`;
 
     return [
       {
