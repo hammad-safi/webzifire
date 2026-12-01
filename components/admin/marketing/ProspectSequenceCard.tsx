@@ -33,6 +33,7 @@ export interface ProspectSequenceGroup {
   contactName: string;
   contactTitle?: string;
   contactEmail?: string;
+  contactEmailStatus?: string;
   linkedinUrl?: string;
   companyName: string;
   companyDomain: string;
@@ -63,7 +64,12 @@ interface ProspectSequenceCardProps {
   isSelected?: boolean;
   onToggleSelect?: (key: string) => void;
   onSendWhatsApp?: (contactName: string, phone: string | undefined, message: string) => void;
-  onOutreachUpdated?: (outreachId: string, updatedSubject: string | null, updatedContent: string) => void;
+  onOutreachUpdated?: (
+    outreachId: string,
+    updatedSubject: string | null,
+    updatedContent: string,
+    updatedEmail?: string | null
+  ) => void;
 }
 
 export function ProspectSequenceCard({
@@ -88,11 +94,18 @@ export function ProspectSequenceCard({
 
   // Inline editing state
   const [isEditing, setIsEditing] = useState(false);
+  const [draftEmail, setDraftEmail] = useState("");
   const [draftSubject, setDraftSubject] = useState("");
   const [draftBody, setDraftBody] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [localEdits, setLocalEdits] = useState<Record<string, { subject: string | null; message_content: string }>>({});
+  const [localEmailEdit, setLocalEmailEdit] = useState<{ email: string | null; status: string } | null>(null);
+
+  const effectiveEmail = localEmailEdit ? localEmailEdit.email : sequence.contactEmail || null;
+  const effectiveEmailStatus = localEmailEdit
+    ? localEmailEdit.status
+    : sequence.contactEmailStatus || (effectiveEmail ? "unverified" : "missing");
 
   const rawActiveMsg: OutreachRecord | undefined =
     activeStep === "initial_email"
@@ -117,6 +130,7 @@ export function ProspectSequenceCard({
 
   const handleStartEdit = () => {
     if (!activeMsg) return;
+    setDraftEmail(effectiveEmail || "");
     setDraftSubject(activeMsg.subject || "");
     setDraftBody(activeMsg.message_content || "");
     setEditError(null);
@@ -135,11 +149,19 @@ export function ProspectSequenceCard({
       return;
     }
 
+    const cleanEmail = draftEmail.trim();
+    if (cleanEmail && !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleanEmail)) {
+      setEditError("Recipient email format is invalid.");
+      return;
+    }
+
     setSavingEdit(true);
     setEditError(null);
     try {
       const nextSubject = activeMsg.channel === "email" ? draftSubject.trim() : null;
       const nextBody = draftBody.trim();
+
+      // Update outreach copy & subject
       const res = await fetch("/api/admin/marketing/outreach", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -156,12 +178,34 @@ export function ProspectSequenceCard({
         return;
       }
 
+      // Also persist updated recipient email if changed and contactId exists
+      let updatedEmailOut: string | null | undefined = undefined;
+      if (sequence.contactId && cleanEmail !== (effectiveEmail || "")) {
+        const nextStatus = cleanEmail ? "verified" : "missing";
+        const cRes = await fetch("/api/admin/marketing/contacts", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: sequence.contactId,
+            email: cleanEmail || null,
+            email_status: nextStatus
+          })
+        });
+        if (!cRes.ok) {
+          const cJson = await cRes.json().catch(() => ({}));
+          setEditError(cJson?.error || "Saved text, but failed updating recipient email.");
+          return;
+        }
+        setLocalEmailEdit({ email: cleanEmail || null, status: nextStatus });
+        updatedEmailOut = cleanEmail || null;
+      }
+
       setLocalEdits((prev) => ({
         ...prev,
         [activeMsg.id]: { subject: nextSubject, message_content: nextBody }
       }));
       setIsEditing(false);
-      onOutreachUpdated?.(activeMsg.id, nextSubject, nextBody);
+      onOutreachUpdated?.(activeMsg.id, nextSubject, nextBody, updatedEmailOut);
     } catch (err: any) {
       setEditError(err?.message || "Network error saving changes.");
     } finally {
@@ -205,10 +249,27 @@ export function ProspectSequenceCard({
             </div>
 
             <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#8A8175]">
-              {sequence.contactEmail && (
-                <span className="flex items-center gap-1 text-[#FAF7F2]">
+              {effectiveEmail ? (
+                <span className="flex items-center gap-1.5 text-[#FAF7F2]">
                   <Mail className="w-3 h-3 text-zinc-400" />
-                  {sequence.contactEmail}
+                  <span>{effectiveEmail}</span>
+                  {effectiveEmailStatus === "verified" ? (
+                    <span className="px-1.5 py-0.2 rounded text-[9px] uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                      Verified
+                    </span>
+                  ) : (
+                    <span
+                      className="px-1.5 py-0.2 rounded text-[9px] uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                      title="Unverified email — verify via company website/LinkedIn or edit via Edit Text to avoid bounces"
+                    >
+                      Unverified
+                    </span>
+                  )}
+                </span>
+              ) : (
+                <span className="flex items-center gap-1 text-amber-300/90 text-[11px]">
+                  <Mail className="w-3 h-3" />
+                  <span>No verified email yet — use Edit Text to add or connect via LinkedIn</span>
                 </span>
               )}
             {sequence.linkedinUrl && (
@@ -384,20 +445,34 @@ export function ProspectSequenceCard({
 
         {activeMsg ? (
           <>
-            {/* Subject (for email) */}
+            {/* Subject & Recipient Email (for email) */}
             {activeMsg.channel === "email" && (
               isEditing ? (
-                <div className="space-y-1">
-                  <label className="text-[10px] font-mono uppercase text-[#8A8175] block">
-                    Email Subject Line:
-                  </label>
-                  <input
-                    type="text"
-                    value={draftSubject}
-                    onChange={(e) => setDraftSubject(e.target.value)}
-                    placeholder="Enter email subject..."
-                    className="w-full p-2.5 rounded-xl bg-[#180A0E] border border-[#D6334A]/60 text-xs font-mono text-white focus:outline-none focus:border-[#D6334A]"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-mono uppercase text-[#8A8175] block">
+                      Recipient Email (To):
+                    </label>
+                    <input
+                      type="email"
+                      value={draftEmail}
+                      onChange={(e) => setDraftEmail(e.target.value)}
+                      placeholder="founder@company.com"
+                      className="w-full p-2.5 rounded-xl bg-[#180A0E] border border-[#D6334A]/60 text-xs font-mono text-white focus:outline-none focus:border-[#D6334A]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-mono uppercase text-[#8A8175] block">
+                      Email Subject Line:
+                    </label>
+                    <input
+                      type="text"
+                      value={draftSubject}
+                      onChange={(e) => setDraftSubject(e.target.value)}
+                      placeholder="Enter email subject..."
+                      className="w-full p-2.5 rounded-xl bg-[#180A0E] border border-[#D6334A]/60 text-xs font-mono text-white focus:outline-none focus:border-[#D6334A]"
+                    />
+                  </div>
                 </div>
               ) : (
                 activeMsg.subject && (
@@ -412,9 +487,10 @@ export function ProspectSequenceCard({
 
             {/* Idea 5: Email Spam & Bounce Shield deliverability score (updates live while editing) */}
             {activeMsg.channel === "email" && (() => {
+              const liveEmail = isEditing ? draftEmail : effectiveEmail;
               const liveSubject = isEditing ? draftSubject : activeMsg.subject;
               const liveBody = isEditing ? draftBody : activeMsg.message_content;
-              const shield = auditEmailSpamShield(sequence.contactEmail, liveSubject, liveBody);
+              const shield = auditEmailSpamShield(liveEmail, liveSubject, liveBody);
               return (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#14080B] border border-[#2C181B] text-[11px] font-mono">
                   <div className="flex items-center gap-1.5">
@@ -543,7 +619,8 @@ export function ProspectSequenceCard({
                   <button
                     type="button"
                     onClick={() => onDirectSendEmail(activeMsg.id)}
-                    disabled={sendingEmailId === activeMsg.id}
+                    disabled={sendingEmailId === activeMsg.id || !effectiveEmail}
+                    title={!effectiveEmail ? "Add a recipient email via Edit Text first" : "Send via Hostinger SMTP"}
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold transition-all shadow-md shadow-emerald-600/20 cursor-pointer disabled:opacity-50"
                   >
                     {sendingEmailId === activeMsg.id ? (
@@ -554,6 +631,8 @@ export function ProspectSequenceCard({
                     <span>
                       {sendingEmailId === activeMsg.id
                         ? "Sending..."
+                        : !effectiveEmail
+                        ? "Add Email to Send"
                         : activeStep === "follow_up"
                         ? "Send Follow-Up via SMTP"
                         : "Send via SMTP (1-Click)"}

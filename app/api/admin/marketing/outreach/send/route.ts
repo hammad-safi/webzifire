@@ -3,6 +3,7 @@ import { isAuthenticatedAdmin } from "@/lib/auth/adminAuth";
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase";
 import { sendDirectMarketingEmail, isSmtpConfigured } from "@/lib/email/mailer";
 import { auditEmailSpamShield } from "@/lib/marketing/spamShield";
+import { verifyDomainHasMx } from "@/lib/marketing/emailDiscovery";
 
 export const dynamic = "force-dynamic";
 
@@ -63,6 +64,17 @@ export async function POST(req: Request) {
         {
           error: `Spam & Bounce Shield: ${shieldResult.issues.join("; ")}`,
           shield: shieldResult
+        },
+        { status: 422 }
+      );
+    }
+
+    // DNS MX Check: Block nonexistent / unroutable domains before SMTP send to prevent bounces
+    const mxCheck = await verifyDomainHasMx(targetEmail);
+    if (!mxCheck.hasMx) {
+      return NextResponse.json(
+        {
+          error: `Bounce Prevention: Domain "${mxCheck.domain}" has no active mail server (MX record missing). Edit the recipient email address first.`
         },
         { status: 422 }
       );

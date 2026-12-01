@@ -190,6 +190,7 @@ export interface B2BOutreach {
     full_name?: string;
     job_title?: string;
     email?: string;
+    email_status?: EmailVerificationStatus;
     linkedin_url?: string;
   };
 }

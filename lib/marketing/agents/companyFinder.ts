@@ -124,8 +124,8 @@ const CURATED_FALLBACK_CATALOG: Record<ProspectingPreset, DiscoveredCompanyCandi
     },
     {
       name: "Closely",
-      website_url: "https://closely.hq",
-      domain: "closely.hq",
+      website_url: "https://closelyhq.com",
+      domain: "closelyhq.com",
       country: "United States",
       city: "San Francisco",
       industry: "B2B Sales Intelligence",

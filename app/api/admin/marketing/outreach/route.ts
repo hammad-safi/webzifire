@@ -22,7 +22,7 @@ export async function GET(req: Request) {
     const limit = parseInt(searchParams.get("limit") || "100", 10);
 
     const supabase = getSupabaseAdmin();
-    let query = supabase.from("b2b_outreach").select("*, b2b_companies(name, domain, lead_score), b2b_contacts(full_name, job_title, email, linkedin_url)").order("created_at", { ascending: false });
+    let query = supabase.from("b2b_outreach").select("*, b2b_companies(name, domain, lead_score), b2b_contacts(full_name, job_title, email, email_status, linkedin_url)").order("created_at", { ascending: false });
 
     if (status) {
       query = query.eq("status", status);
@@ -108,6 +108,58 @@ export async function PATCH(req: Request) {
     }
 
     return NextResponse.json({ outreach: data });
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
+
+export async function POST(req: Request) {
+  const authed = await isAuthenticatedAdmin();
+  if (!authed) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  try {
+    const body = await req.json().catch(() => ({}));
+    if (body.action !== "strip_meeting_links") {
+      return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
+    }
+
+    const supabase = getSupabaseAdmin();
+    const { data: drafts, error: fetchErr } = await supabase
+      .from("b2b_outreach")
+      .select("id, message_content")
+      .eq("status", "draft");
+
+    if (fetchErr) {
+      return NextResponse.json({ error: fetchErr.message }, { status: 500 });
+    }
+
+    const targets = (drafts || []).filter(
+      (d: { id: string; message_content?: string }) =>
+        d.message_content && /cal\.com/i.test(d.message_content)
+    );
+
+    let updatedCount = 0;
+    const replacementCta =
+      "If this aligns with anything on your current engineering roadmap, happy to share a quick technical breakdown or relevant examples here.";
+
+    for (const draft of targets) {
+      let cleaned = (draft.message_content || "")
+        // Replace entire sentence/paragraph mentioning cal.com booking link
+        .replace(/[^\n]*https?:\/\/cal\.com\/[^\s\n]+[^\n]*/gi, replacementCta)
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+
+      const { error: upErr } = await supabase
+        .from("b2b_outreach")
+        .update({ message_content: cleaned, updated_at: new Date().toISOString() })
+        .eq("id", draft.id);
+
+      if (!upErr) updatedCount++;
+    }
+
+    return NextResponse.json({ success: true, cleaned_count: updatedCount });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }

@@ -25,7 +25,9 @@ import {
   Globe,
   Sliders,
   CheckSquare,
-  Square
+  Square,
+  Lock,
+  LogOut
 } from "lucide-react";
 import { AdminNavHeader } from "../AdminNavHeader";
 import { CompanyDrawer } from "./CompanyDrawer";
@@ -152,12 +154,19 @@ export function MarketingDashboardClient() {
   const [drawerOutreach, setDrawerOutreach] = useState<OutreachRecord[]>([]);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
 
-  // Loading states
+  // Auth & Loading states
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [loggingIn, setLoggingIn] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [runningSprint, setRunningSprint] = useState(false);
   const [sprintStatusText, setSprintStatusText] = useState<string>("");
   const [sendingEmailId, setSendingEmailId] = useState<string | null>(null);
   const [sendingDigest, setSendingDigest] = useState(false);
+  const [strippingCal, setStrippingCal] = useState(false);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -204,6 +213,11 @@ export function MarketingDashboardClient() {
         fetch("/api/admin/marketing/campaigns")
       ]);
 
+      if ([telRes, compRes, contRes, oppRes, outRes, campRes].some((r) => r.status === 401)) {
+        setAuthenticated(false);
+        return;
+      }
+
       if (telRes.ok) {
         const telJson = await telRes.json();
         setTelemetry(telJson);
@@ -237,8 +251,52 @@ export function MarketingDashboardClient() {
   }, []);
 
   useEffect(() => {
-    loadData();
+    fetch("/api/admin/auth")
+      .then((r) => r.json())
+      .then((res) => {
+        setAuthenticated(Boolean(res.authenticated));
+        setAuthChecked(true);
+        if (res.authenticated) {
+          loadData();
+        } else {
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        setAuthChecked(true);
+        setLoading(false);
+      });
   }, [loadData]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setLoggingIn(true);
+    try {
+      const res = await fetch("/api/admin/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password })
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setAuthError(json.error || "Invalid credentials.");
+      } else {
+        setAuthenticated(true);
+        setPassword("");
+        loadData();
+      }
+    } catch {
+      setAuthError("Network error while signing in.");
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch("/api/admin/auth", { method: "DELETE" });
+    setAuthenticated(false);
+  };
 
   // Open Company Slide-over Drawer
   const handleOpenCompanyDrawer = async (company: CompanyRecord) => {
@@ -628,6 +686,7 @@ export function MarketingDashboardClient() {
           contactName: contact?.full_name || "Decision-Maker",
           contactTitle: contact?.job_title,
           contactEmail: contact?.email,
+          contactEmailStatus: contact?.email_status,
           linkedinUrl: contact?.linkedin_url,
           companyName: company?.name || "Target Company",
           companyDomain: company?.domain || "",
@@ -799,6 +858,89 @@ export function MarketingDashboardClient() {
     return filteredSequences.slice(0, sequencesLimit);
   }, [filteredSequences, sequencesLimit]);
 
+  const draftsWithCalCount = useMemo(() => {
+    return outreachList.filter(
+      (m) => m.status === "draft" && m.message_content && /cal\.com/i.test(m.message_content)
+    ).length;
+  }, [outreachList]);
+
+  const handleStripMeetingLinks = async () => {
+    setStrippingCal(true);
+    try {
+      const res = await fetch("/api/admin/marketing/outreach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "strip_meeting_links" })
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setBanner({ type: "err", text: json?.error || "Failed cleaning old meeting links." });
+      } else {
+        setBanner({
+          type: "ok",
+          text: `Cleaned ${json.cleaned_count || 0} unsent draft(s) and removed cal.com booking links.`
+        });
+        await loadData();
+      }
+    } catch (err: any) {
+      setBanner({ type: "err", text: err?.message || "Failed cleaning old meeting links." });
+    } finally {
+      setStrippingCal(false);
+    }
+  };
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#070405] flex items-center justify-center text-[#FAF7F2]">
+        <Loader2 className="w-6 h-6 animate-spin text-[#D6334A]" />
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="min-h-screen bg-[#070405] text-[#FAF7F2] flex items-center justify-center px-4">
+        <form
+          onSubmit={handleLogin}
+          className="w-full max-w-md p-8 rounded-3xl bg-[#140A0C] border border-[#2C181B] shadow-2xl flex flex-col gap-5"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#D6334A]/15 border border-[#D6334A]/40 flex items-center justify-center text-[#D6334A]">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="font-display text-xl text-[#F5EFE6]">AI Marketing Admin</h1>
+              <p className="text-xs font-mono text-[#8A8175]">WebziFire Client Acquisition Center</p>
+            </div>
+          </div>
+
+          <input
+            type="password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Enter ADMIN_DASHBOARD_PASSWORD"
+            className="w-full px-4 py-3 rounded-xl bg-[#0B0607] border border-[#2C181B] text-sm text-[#F5EFE6] placeholder:text-[#8A8175] focus:outline-none focus:border-[#D6334A]"
+          />
+
+          {authError && (
+            <div className="p-3 rounded-xl bg-[#D6334A]/15 border border-[#D6334A]/50 text-xs text-[#ffb3ae]">
+              {authError}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loggingIn}
+            className="w-full py-3 rounded-full bg-[#F5EFE6] hover:bg-white text-[#0B0607] font-mono text-xs uppercase tracking-wider font-bold cursor-pointer disabled:opacity-50"
+          >
+            {loggingIn ? "Verifying..." : "Unlock Command Center"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#070405] text-[#FAF7F2] pt-24 pb-20 px-4 sm:px-8 lg:px-12 font-sans">
       <div className="max-w-[1440px] mx-auto space-y-6">
@@ -835,6 +977,14 @@ export function MarketingDashboardClient() {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#140A0C] border border-[#2C181B] text-[#8A8175] hover:text-[#F5EFE6] font-mono text-xs cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
             </button>
           </div>
         </div>
@@ -1177,6 +1327,18 @@ export function MarketingDashboardClient() {
 
               {/* Bulk Actions Controls */}
               <div className="flex flex-wrap items-center gap-2">
+                {draftsWithCalCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleStripMeetingLinks}
+                    disabled={strippingCal}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 text-xs font-mono text-amber-200 cursor-pointer disabled:opacity-50"
+                  >
+                    {strippingCal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    <span>Strip Old cal.com Links ({draftsWithCalCount})</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handleToggleSelectAll}
@@ -1313,15 +1475,31 @@ export function MarketingDashboardClient() {
                     isSelected={selectedSeqKeys.has(seq.key)}
                     onToggleSelect={handleToggleSelectKey}
                     onSendWhatsApp={handleSendWhatsApp}
-                    onOutreachUpdated={(outreachId, updatedSubject, updatedContent) => {
+                    onOutreachUpdated={(outreachId, updatedSubject, updatedContent, updatedEmail) => {
                       setOutreachList((prev) =>
-                        prev.map((item) =>
-                          item.id === outreachId
-                            ? { ...item, subject: updatedSubject, message_content: updatedContent }
-                            : item
-                        )
+                        prev.map((item) => {
+                          const matchItem = item.id === outreachId;
+                          const matchContact =
+                            updatedEmail !== undefined &&
+                            seq.contactId &&
+                            item.contact_id === seq.contactId &&
+                            item.b2b_contacts;
+                          return {
+                            ...item,
+                            ...(matchItem ? { subject: updatedSubject, message_content: updatedContent } : {}),
+                            ...(matchContact
+                              ? {
+                                  b2b_contacts: {
+                                    ...item.b2b_contacts,
+                                    email: updatedEmail || undefined,
+                                    email_status: updatedEmail ? "verified" : "missing"
+                                  }
+                                }
+                              : {})
+                          };
+                        })
                       );
-                      setBanner({ type: "ok", text: "Outreach draft saved! Ready to send." });
+                      setBanner({ type: "ok", text: "Changes saved! Ready to send." });
                     }}
                     onCopyText={copyText}
                     onLaunchLinkedIn={handleLaunchLinkedIn}

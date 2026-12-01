@@ -2,6 +2,7 @@ import { callGeminiStructuredJson } from "@/lib/automation/geminiClient";
 import { B2BCampaign, B2BOpportunity, LeadPriority, OpportunityType, OutreachChannel, OutreachMessageType, ScoreRationale } from "@/lib/marketing/types";
 import { calculateLeadPriority } from "@/lib/marketing/verifier";
 import { matchPortfolioProof } from "@/lib/marketing/portfolioMatcher";
+import { extractSitePublicEmails } from "@/lib/marketing/emailDiscovery";
 import { DiscoveredCompanyCandidate } from "./companyFinder";
 import { CompanyResearchResult } from "./researchAgent";
 import { QualificationResult } from "./qualificationAgent";
@@ -64,10 +65,12 @@ interface RawUnifiedGeminiResponse {
 }
 
 function buildDeterministicBundle(
-  candidate: DiscoveredCompanyCandidate
+  candidate: DiscoveredCompanyCandidate,
+  siteEmails: string[] = []
 ): UnifiedProspectBundle {
   const matchedProof = matchPortfolioProof(candidate.industry, candidate.discovery_reason, ["React", "Next.js", "TypeScript"]);
   const domain = candidate.domain;
+  const realSiteEmail = siteEmails[0] || undefined;
   const score = 78;
   const priority: LeadPriority = calculateLeadPriority(score);
   const asyncCta = `\n\nIf this aligns with anything on your current engineering roadmap, happy to share a quick technical breakdown or relevant examples here.`;
@@ -83,7 +86,7 @@ function buildDeterministicBundle(
       services: [candidate.industry],
       tech_stack: ["React", "Next.js", "TypeScript", "Node.js", "PostgreSQL"],
       linkedin_url: `https://www.linkedin.com/company/${domain.split(".")[0]}`,
-      official_email: `hello@${domain}`,
+      official_email: realSiteEmail,
       growth_signals: ["Active product roadmap and web presence"],
       potential_needs: [
         "Next.js & React frontend speed optimization",
@@ -115,8 +118,8 @@ function buildDeterministicBundle(
         job_title: "Founder / CTO",
         department: "Engineering & Product",
         linkedin_url: `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(candidate.name + " Founder CTO")}`,
-        email: `hello@${domain}`,
-        email_status: "unverified",
+        email: realSiteEmail,
+        email_status: realSiteEmail ? "verified" : "missing",
         is_decision_maker: true,
         relevance_score: 85,
         selection_reason: "Primary technical & product decision-maker.",
@@ -176,6 +179,13 @@ export async function analyzeAndPitchCompanyFast(
     campaign.tech_keywords
   );
 
+  // Extract real public contact emails directly from the target website (1.8s cap)
+  const siteEmails: string[] = await extractSitePublicEmails(candidate.website_url, candidate.domain).catch(() => []);
+  const siteEmailHint =
+    siteEmails.length > 0
+      ? `Verified public emails found on site: ${siteEmails.join(", ")}`
+      : "No public email found on site — NEVER invent or guess 'hello@domain' if unknown; set email to null and email_status to 'missing'.";
+
   const prompt = `You are WebziFire's Autonomous B2B Prospecting & Outreach Engine.
 Founder: Hammad Khan | Email: inquire@webzifire.com | Stack: React, Next.js, Node.js, TypeScript, PostgreSQL, Supabase.
 
@@ -186,6 +196,7 @@ Target Company:
 - Country: ${candidate.country}
 - Industry: ${candidate.industry}
 - Reason: ${candidate.discovery_reason}
+- ${siteEmailHint}
 
 Matched WebziFire Portfolio Proof to weave naturally into the cold email (1 concise sentence):
 "${matchedProof.proofSentence}"
@@ -193,7 +204,7 @@ Matched WebziFire Portfolio Proof to weave naturally into the cold email (1 conc
 TASK: Output ONE concise JSON object covering:
 1. Company research summary, likely tech stack, 2-3 growth signals, 2-3 engineering needs.
 2. ICP Lead Score (0-100) + confidence_score + score_rationale.
-3. 1-2 key technical decision-makers (CTO, Founder, Head of Engineering) with likely corporate email (set email_status to "unverified" unless public) and LinkedIn URL/search URL.
+3. 1-2 key technical decision-makers (CTO, Founder, Head of Engineering) with public email ONLY if confirmed (${siteEmails[0] || "null if unknown — do not guess hello@"}), and LinkedIn URL/search URL.
 4. 1 specific high-ROI engineering opportunity for WebziFire.
 5. 3 outreach drafts:
    - linkedin_note (<280 chars, friendly, zero links, no pitch)
@@ -270,27 +281,37 @@ Output STRICT JSON:
     });
 
     if (!data) {
-      return buildDeterministicBundle(candidate);
+      return buildDeterministicBundle(candidate, siteEmails);
     }
 
-    const fallback = buildDeterministicBundle(candidate);
+    const fallback = buildDeterministicBundle(candidate, siteEmails);
     const score = Math.max(0, Math.min(100, Math.round(data.lead_score ?? 78)));
     const priority = calculateLeadPriority(score);
 
     const contacts: DecisionMakerCandidate[] =
       Array.isArray(data.contacts) && data.contacts.length > 0
-        ? data.contacts.map((c) => ({
-            full_name: c.full_name || `${candidate.name} Lead`,
-            job_title: c.job_title || "Founder / CTO",
-            department: c.department || "Engineering",
-            linkedin_url: c.linkedin_url,
-            email: c.email || `hello@${candidate.domain}`,
-            email_status: c.email ? c.email_status || "unverified" : "missing",
-            is_decision_maker: c.is_decision_maker ?? true,
-            relevance_score: Math.max(50, Math.min(100, c.relevance_score ?? 88)),
-            selection_reason: c.selection_reason || "Technical decision-maker",
-            source_url: candidate.website_url,
-          }))
+        ? data.contacts.map((c) => {
+            const candidateEmail =
+              c.email && !/^hello@/i.test(c.email)
+                ? c.email
+                : siteEmails[0] || undefined;
+            return {
+              full_name: c.full_name || `${candidate.name} Lead`,
+              job_title: c.job_title || "Founder / CTO",
+              department: c.department || "Engineering",
+              linkedin_url: c.linkedin_url,
+              email: candidateEmail,
+              email_status: candidateEmail
+                ? siteEmails.includes(candidateEmail.toLowerCase())
+                  ? "verified"
+                  : c.email_status || "unverified"
+                : "missing",
+              is_decision_maker: c.is_decision_maker ?? true,
+              relevance_score: Math.max(50, Math.min(100, c.relevance_score ?? 88)),
+              selection_reason: c.selection_reason || "Technical decision-maker",
+              source_url: candidate.website_url,
+            };
+          })
         : fallback.decision_makers;
 
     const opportunities =
@@ -357,6 +378,6 @@ Output STRICT JSON:
     };
   } catch (err) {
     console.warn(`[FastPipelineAgent] Fallback triggered for ${candidate.name}:`, err instanceof Error ? err.message : String(err));
-    return buildDeterministicBundle(candidate);
+    return buildDeterministicBundle(candidate, siteEmails);
   }
 }
