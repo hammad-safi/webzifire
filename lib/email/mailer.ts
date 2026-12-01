@@ -107,7 +107,7 @@ async function appendToImapSentFolder(params: {
   rawMime: string;
 }): Promise<boolean> {
   const port = params.imapPort || 993;
-  const msgBytes = Buffer.from(params.rawMime + "\r\n", "utf8");
+  const msgBytes = Buffer.from(params.rawMime, "utf8");
   const escapeImapStr = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
   return new Promise((resolve) => {
@@ -153,9 +153,10 @@ async function appendToImapSentFolder(params: {
         } else if (stage === "list") {
           if (line.startsWith("* LIST ")) {
             const upper = line.toUpperCase();
-            if (upper.includes("\\SENT") || /"[^"]*SENT[^"]*"$/i.test(line)) {
-              const m = line.match(/"([^"]+)"\s*$/);
-              if (m && m[1]) sentMailbox = m[1];
+            if (upper.includes("\\SENT") || /(?:^|\.)sent"?\s*$/i.test(line)) {
+              const m = line.match(/(?:"([^"]+)"|([^\s"]+))\s*$/);
+              const box = m && (m[1] || m[2]);
+              if (box) sentMailbox = box;
             }
           } else if (line.startsWith("A2 ")) {
             if (!line.startsWith("A2 OK")) return finish(false);

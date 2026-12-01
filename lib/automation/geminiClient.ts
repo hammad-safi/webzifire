@@ -10,11 +10,11 @@ interface PricingRate {
 
 // Conservative published Gemini API pricing (USD) for dashboard cost estimation
 const MODEL_PRICING: Record<string, PricingRate> = {
-  "gemini-2.5-flash": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
-  "gemini-2.0-flash": { inputPerMillion: 0.10, outputPerMillion: 0.40 },
-  "gemini-1.5-flash": { inputPerMillion: 0.075, outputPerMillion: 0.30 },
-  "gemini-flash-latest": { inputPerMillion: 0.10, outputPerMillion: 0.40 },
-  "gemini-1.5-pro": { inputPerMillion: 1.25, outputPerMillion: 5.0 },
+  "gemini-3.8-flash": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
+  "gemini-3.7-flash": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
+  "gemini-flash-latest": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
+  "gemini-flash-lite-latest": { inputPerMillion: 0.15, outputPerMillion: 1.25 },
+  "gemini-3.1-pro-preview": { inputPerMillion: 1.25, outputPerMillion: 10.0 },
   "gemini-pro-latest": { inputPerMillion: 1.25, outputPerMillion: 5.0 },
   "gemini-2.5-flash-image": { inputPerMillion: 0.30, outputPerMillion: 2.50, perImage: 0.039 },
   "webzifire-editorial-png": { inputPerMillion: 0, outputPerMillion: 0, perImage: 0 },
@@ -137,7 +137,7 @@ export async function callGeminiGroundedSearch(params: {
   jobType: JobType;
   articleId?: string | null;
 }): Promise<{ text: string; sources: ResearchSource[]; modelUsed: string }> {
-  const model = "gemini-2.5-flash";
+  const model = "gemini-3.8-flash";
   let lastErrorMsg = "";
 
   try {
@@ -212,10 +212,10 @@ export async function callGeminiGroundedSearch(params: {
     `[GeminiClient] Search grounding unavailable (${lastErrorMsg.slice(0, 80)}). Synthesizing via ${model} deep architecture knowledge.`
   );
   const fallbackModels = [
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-    "gemini-1.5-flash",
+    "gemini-3.8-flash",
     "gemini-flash-latest",
+    "gemini-3.7-flash",
+    "gemini-flash-lite-latest",
   ];
   for (const fbModel of fallbackModels) {
     const startFb = Date.now();
@@ -275,11 +275,11 @@ export async function callGeminiStructuredJson<T>(params: {
   maxModelAttempts?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   const allCandidateModels = [
-    "gemini-2.5-flash",
+    "gemini-3.8-flash",
     "gemini-flash-latest",
-    "gemini-2.0-flash",
-    "gemini-1.5-flash",
-    "gemini-1.5-pro",
+    "gemini-3.7-flash",
+    "gemini-flash-lite-latest",
+    "gemini-3.1-pro-preview",
   ];
   const candidateModels = params.maxModelAttempts
     ? allCandidateModels.slice(0, params.maxModelAttempts)
