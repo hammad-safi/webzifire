@@ -67,9 +67,9 @@ export function OutreachSequenceTable({
 
   return (
     <>
-      <div className="overflow-x-auto rounded-2xl border border-[#2C181B] bg-[#120709] shadow-xl">
+      <div className="max-h-[65vh] overflow-auto rounded-2xl border border-[#2C181B] bg-[#120709] shadow-xl">
         <table className="w-full text-left border-collapse">
-          <thead className="bg-[#180A0E] border-b border-[#2C181B] text-[11px] font-mono uppercase tracking-wider text-[#8A8175]">
+          <thead className="sticky top-0 z-10 bg-[#180A0E]/95 backdrop-blur-md border-b border-[#2C181B] text-[11px] font-mono uppercase tracking-wider text-[#8A8175]">
             <tr>
               <th className="p-3.5 w-10 text-center">
                 <input

@@ -17,7 +17,7 @@ export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const companyId = searchParams.get("company_id");
-    const limit = parseInt(searchParams.get("limit") || "100", 10);
+    const limit = parseInt(searchParams.get("limit") || "250", 10);
 
     const supabase = getSupabaseAdmin();
     let query = supabase.from("b2b_contacts").select("*, b2b_companies(name, domain, lead_score)").order("relevance_score", { ascending: false });

@@ -19,7 +19,7 @@ export async function GET(req: Request) {
     const status = searchParams.get("status");
     const channel = searchParams.get("channel");
     const companyId = searchParams.get("company_id");
-    const limit = parseInt(searchParams.get("limit") || "100", 10);
+    const limit = parseInt(searchParams.get("limit") || "500", 10);
 
     const supabase = getSupabaseAdmin();
     let query = supabase.from("b2b_outreach").select("*, b2b_companies(name, domain, lead_score), b2b_contacts(full_name, job_title, email, email_status, linkedin_url)").order("created_at", { ascending: false });

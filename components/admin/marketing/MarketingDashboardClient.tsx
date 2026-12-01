@@ -36,6 +36,7 @@ import { CompanyDrawer } from "./CompanyDrawer";
 import { PipelineKanban } from "./PipelineKanban";
 import { ProspectSequenceCard, ProspectSequenceGroup } from "./ProspectSequenceCard";
 import { OutreachSequenceTable } from "./OutreachSequenceTable";
+import { TablePagination } from "./TablePagination";
 import { matchPortfolioProof, PORTFOLIO_PROJECTS } from "@/lib/marketing/portfolioMatcher";
 import { sanitizeColdEmailCopy } from "@/lib/marketing/spamShield";
 import {
@@ -47,73 +48,6 @@ import {
   CampaignRecord
 } from "@/lib/marketing/types";
 import { ProspectingPreset } from "@/lib/marketing/agents/companyFinder";
-
-interface InfiniteScrollSentinelProps {
-  hasMore: boolean;
-  current: number;
-  total: number;
-  onLoadMore: () => void;
-}
-
-function InfiniteScrollSentinel({
-  hasMore,
-  current,
-  total,
-  onLoadMore
-}: InfiniteScrollSentinelProps) {
-  const sentinelRef = React.useRef<HTMLDivElement>(null);
-
-  React.useEffect(() => {
-    if (!hasMore) return;
-    const el = sentinelRef.current;
-    if (!el) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          onLoadMore();
-        }
-      },
-      { rootMargin: "300px" }
-    );
-
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [hasMore, onLoadMore]);
-
-  if (total <= 6) return null;
-
-  return (
-    <div
-      ref={sentinelRef}
-      className="py-6 flex flex-col items-center justify-center gap-1.5 text-xs font-mono text-[#8A8175]"
-    >
-      {hasMore ? (
-        <>
-          <div className="flex items-center gap-2">
-            <Loader2 className="w-4 h-4 text-[#D6334A] animate-spin" />
-            <span className="text-[#D6CEC5]">Loading more as you scroll...</span>
-          </div>
-          <button
-            type="button"
-            onClick={onLoadMore}
-            className="text-[11px] text-[#8A8175] hover:text-[#FAF7F2] underline cursor-pointer mt-0.5"
-          >
-            Or click to load next batch
-          </button>
-          <span className="text-[10px] text-[#635B50]">
-            Showing {current} of {total}
-          </span>
-        </>
-      ) : (
-        <span className="text-[11px] text-[#635B50] flex items-center gap-1">
-          <Check className="w-3.5 h-3.5 text-emerald-400" />
-          All {total} items loaded
-        </span>
-      )}
-    </div>
-  );
-}
 
 export function MarketingDashboardClient() {
   // Intuitive 3-Step Mode + Advanced Explorer
@@ -832,35 +766,43 @@ export function MarketingDashboardClient() {
     return matchesSearch && matchesPriority && matchesCountry;
   });
 
-  // Pagination Limits
-  const [companiesLimit, setCompaniesLimit] = useState(15);
-  const [contactsLimit, setContactsLimit] = useState(15);
-  const [opportunitiesLimit, setOpportunitiesLimit] = useState(12);
-  const [sequencesLimit, setSequencesLimit] = useState(25);
+  // Pagination States (Page + Rows Per Page)
+  const [companiesPage, setCompaniesPage] = useState(1);
+  const [companiesPageSize, setCompaniesPageSize] = useState(10);
+  const [contactsPage, setContactsPage] = useState(1);
+  const [contactsPageSize, setContactsPageSize] = useState(10);
+  const [opportunitiesPage, setOpportunitiesPage] = useState(1);
+  const [opportunitiesPageSize, setOpportunitiesPageSize] = useState(12);
+  const [sequencesPage, setSequencesPage] = useState(1);
+  const [sequencesPageSize, setSequencesPageSize] = useState(10);
 
   useEffect(() => {
-    setCompaniesLimit(15);
+    setCompaniesPage(1);
   }, [searchTerm, priorityFilter, countryFilter]);
 
   useEffect(() => {
-    setSequencesLimit(25);
+    setSequencesPage(1);
   }, [sequenceFilter]);
 
   const paginatedCompanies = useMemo(() => {
-    return filteredCompanies.slice(0, companiesLimit);
-  }, [filteredCompanies, companiesLimit]);
+    const start = (companiesPage - 1) * companiesPageSize;
+    return filteredCompanies.slice(start, start + companiesPageSize);
+  }, [filteredCompanies, companiesPage, companiesPageSize]);
 
   const paginatedContacts = useMemo(() => {
-    return contacts.slice(0, contactsLimit);
-  }, [contacts, contactsLimit]);
+    const start = (contactsPage - 1) * contactsPageSize;
+    return contacts.slice(start, start + contactsPageSize);
+  }, [contacts, contactsPage, contactsPageSize]);
 
   const paginatedOpportunities = useMemo(() => {
-    return opportunities.slice(0, opportunitiesLimit);
-  }, [opportunities, opportunitiesLimit]);
+    const start = (opportunitiesPage - 1) * opportunitiesPageSize;
+    return opportunities.slice(start, start + opportunitiesPageSize);
+  }, [opportunities, opportunitiesPage, opportunitiesPageSize]);
 
   const paginatedSequences = useMemo(() => {
-    return filteredSequences.slice(0, sequencesLimit);
-  }, [filteredSequences, sequencesLimit]);
+    const start = (sequencesPage - 1) * sequencesPageSize;
+    return filteredSequences.slice(start, start + sequencesPageSize);
+  }, [filteredSequences, sequencesPage, sequencesPageSize]);
 
   const draftsWithCalCount = useMemo(() => {
     return outreachList.filter(
@@ -1592,13 +1534,20 @@ export function MarketingDashboardClient() {
                 ))
               )}
 
-              {/* Infinite Scroll Sentinel */}
-              <InfiniteScrollSentinel
-                hasMore={paginatedSequences.length < filteredSequences.length}
-                current={paginatedSequences.length}
-                total={filteredSequences.length}
-                onLoadMore={() => setSequencesLimit((prev) => prev + 10)}
-              />
+              {/* Pagination Bar */}
+              {filteredSequences.length > 0 && (
+                <TablePagination
+                  currentPage={sequencesPage}
+                  totalItems={filteredSequences.length}
+                  pageSize={sequencesPageSize}
+                  onPageChange={(p) => setSequencesPage(p)}
+                  onPageSizeChange={(size) => {
+                    setSequencesPageSize(size);
+                    setSequencesPage(1);
+                  }}
+                  itemLabel="prospects"
+                />
+              )}
             </div>
           </div>
         )}
@@ -1720,9 +1669,9 @@ export function MarketingDashboardClient() {
                   </div>
                 </div>
 
-                <div className="overflow-x-auto rounded-2xl border border-[#2C181B] bg-[#120709]">
-                  <table className="w-full text-left text-xs font-mono text-[#FAF7F2]">
-                    <thead className="bg-[#180A0E] text-[#8A8175] border-b border-[#2C181B]">
+                <div className="max-h-[65vh] overflow-auto rounded-2xl border border-[#2C181B] bg-[#120709]">
+                  <table className="w-full text-left text-xs font-mono text-[#FAF7F2] border-collapse">
+                    <thead className="sticky top-0 z-10 bg-[#180A0E]/95 backdrop-blur-md text-[#8A8175] border-b border-[#2C181B]">
                       <tr>
                         <th className="p-4">Company</th>
                         <th className="p-4">Country</th>
@@ -1758,11 +1707,16 @@ export function MarketingDashboardClient() {
                   </table>
                 </div>
 
-                <InfiniteScrollSentinel
-                  hasMore={paginatedCompanies.length < filteredCompanies.length}
-                  current={paginatedCompanies.length}
-                  total={filteredCompanies.length}
-                  onLoadMore={() => setCompaniesLimit((prev) => prev + 15)}
+                <TablePagination
+                  currentPage={companiesPage}
+                  totalItems={filteredCompanies.length}
+                  pageSize={companiesPageSize}
+                  onPageChange={(p) => setCompaniesPage(p)}
+                  onPageSizeChange={(size) => {
+                    setCompaniesPageSize(size);
+                    setCompaniesPage(1);
+                  }}
+                  itemLabel="companies"
                 />
               </div>
             )}
@@ -1770,9 +1724,9 @@ export function MarketingDashboardClient() {
             {/* SUBTAB: CONTACTS TABLE */}
             {advancedSubTab === "contacts" && (
               <div className="space-y-4">
-                <div className="overflow-x-auto rounded-2xl border border-[#2C181B] bg-[#120709]">
-                  <table className="w-full text-left text-xs font-mono text-[#FAF7F2]">
-                    <thead className="bg-[#180A0E] text-[#8A8175] border-b border-[#2C181B]">
+                <div className="max-h-[65vh] overflow-auto rounded-2xl border border-[#2C181B] bg-[#120709]">
+                  <table className="w-full text-left text-xs font-mono text-[#FAF7F2] border-collapse">
+                    <thead className="sticky top-0 z-10 bg-[#180A0E]/95 backdrop-blur-md text-[#8A8175] border-b border-[#2C181B]">
                       <tr>
                         <th className="p-4">Name &amp; Role</th>
                         <th className="p-4">Company</th>
@@ -1810,42 +1764,61 @@ export function MarketingDashboardClient() {
                   </table>
                 </div>
 
-                <InfiniteScrollSentinel
-                  hasMore={paginatedContacts.length < contacts.length}
-                  current={paginatedContacts.length}
-                  total={contacts.length}
-                  onLoadMore={() => setContactsLimit((prev) => prev + 15)}
+                <TablePagination
+                  currentPage={contactsPage}
+                  totalItems={contacts.length}
+                  pageSize={contactsPageSize}
+                  onPageChange={(p) => setContactsPage(p)}
+                  onPageSizeChange={(size) => {
+                    setContactsPageSize(size);
+                    setContactsPage(1);
+                  }}
+                  itemLabel="contacts"
                 />
               </div>
             )}
 
             {/* SUBTAB: OPPORTUNITIES TABLE */}
             {advancedSubTab === "opportunities" && (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {paginatedOpportunities.map((opp) => (
-                  <div
-                    key={opp.id}
-                    className="p-5 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-3 flex flex-col justify-between"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                          {opp.opportunity_type}
-                        </span>
-                        <span className="text-xs font-mono font-bold text-[#D6334A]">
-                          {opp.match_score}% Match
-                        </span>
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {paginatedOpportunities.map((opp) => (
+                    <div
+                      key={opp.id}
+                      className="p-5 rounded-2xl bg-[#120709] border border-[#2C181B] space-y-3 flex flex-col justify-between"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                            {opp.opportunity_type}
+                          </span>
+                          <span className="text-xs font-mono font-bold text-[#D6334A]">
+                            {opp.match_score}% Match
+                          </span>
+                        </div>
+                        <h4 className="text-base font-medium text-white">{opp.title}</h4>
+                        <p className="text-xs font-mono text-[#8A8175]">
+                          Target: {opp.b2b_companies?.name || "Company"}
+                        </p>
+                        <p className="text-xs text-[#D6CEC5] leading-relaxed line-clamp-3">
+                          {opp.description}
+                        </p>
                       </div>
-                      <h4 className="text-base font-medium text-white">{opp.title}</h4>
-                      <p className="text-xs font-mono text-[#8A8175]">
-                        Target: {opp.b2b_companies?.name || "Company"}
-                      </p>
-                      <p className="text-xs text-[#D6CEC5] leading-relaxed line-clamp-3">
-                        {opp.description}
-                      </p>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
+                <TablePagination
+                  currentPage={opportunitiesPage}
+                  totalItems={opportunities.length}
+                  pageSize={opportunitiesPageSize}
+                  pageSizeOptions={[12, 24, 48]}
+                  onPageChange={(p) => setOpportunitiesPage(p)}
+                  onPageSizeChange={(size) => {
+                    setOpportunitiesPageSize(size);
+                    setOpportunitiesPage(1);
+                  }}
+                  itemLabel="opportunities"
+                />
               </div>
             )}
 

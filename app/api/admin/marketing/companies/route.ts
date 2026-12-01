@@ -21,7 +21,7 @@ export async function GET(req: Request) {
     const priority = searchParams.get("priority");
     const status = searchParams.get("status");
     const country = searchParams.get("country");
-    const limit = parseInt(searchParams.get("limit") || "50", 10);
+    const limit = parseInt(searchParams.get("limit") || "250", 10);
     const offset = parseInt(searchParams.get("offset") || "0", 10);
 
     const supabase = getSupabaseAdmin();
