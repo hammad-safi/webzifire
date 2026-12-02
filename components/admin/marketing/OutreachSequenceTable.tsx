@@ -89,10 +89,13 @@ export function OutreachSequenceTable({
           </thead>
           <tbody className="divide-y divide-[#2C181B]/60 text-xs">
             {sequences.map((seq) => {
+              const emailSentCount = seq.emailSentCount ?? (seq.initialEmail?.status === "sent" ? 1 : 0);
+              const linkedinSentCount = seq.linkedinSentCount ?? 0;
+
               const targetEmailMsg =
                 seq.hasFollowUpDue && seq.followUpEmail
                   ? seq.followUpEmail
-                  : seq.initialEmail?.status === "sent" && seq.followUpEmail
+                  : emailSentCount >= 2 && seq.followUpEmail
                   ? seq.followUpEmail
                   : seq.initialEmail;
 
@@ -105,9 +108,12 @@ export function OutreachSequenceTable({
                 : null;
 
               const isBounced = seq.contactEmailStatus === "bounced";
+              const awaitingCooldown =
+                seq.initialEmail?.status === "sent" && !seq.hasFollowUpDue;
               const canSendEmail =
                 Boolean(seq.contactEmail) &&
                 !isBounced &&
+                !awaitingCooldown &&
                 Boolean(targetEmailMsg) &&
                 targetEmailMsg?.status !== "sent" &&
                 targetEmailMsg?.status !== "replied";
@@ -248,30 +254,55 @@ export function OutreachSequenceTable({
 
                   {/* Sequence Status */}
                   <td className="p-3.5 align-top whitespace-nowrap">
-                    {seq.sequenceStatus === "replied" ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                        <CheckCircle2 className="w-3 h-3" />
-                        Replied
-                      </span>
-                    ) : seq.hasFollowUpDue ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse">
-                        <Bell className="w-3 h-3" />
-                        Follow-Up Due
-                      </span>
-                    ) : seq.sequenceStatus === "waiting_followup" ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-mono bg-[#1C0D11] text-amber-300 border border-amber-500/20">
-                        <Clock className="w-3 h-3" />
-                        Sent • {seq.daysUntilFollowUp}d wait
-                      </span>
-                    ) : targetEmailMsg?.status === "sent" ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                        Sent
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-mono bg-[#1C0D11] text-[#D6CEC5] border border-[#2C181B]">
-                        Draft Ready
-                      </span>
-                    )}
+                    <div className="flex flex-col items-start gap-1">
+                      {emailSentCount > 0 && (
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                          title={
+                            seq.lastSentAt
+                              ? `Sent ${emailSentCount} time(s) — Last sent ${new Date(seq.lastSentAt).toLocaleString()}`
+                              : `Sent ${emailSentCount} time(s)`
+                          }
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Sent {emailSentCount}x</span>
+                        </span>
+                      )}
+
+                      {linkedinSentCount > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-mono bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                          <Linkedin className="w-2.5 h-2.5" />
+                          <span>LI Sent {linkedinSentCount}x</span>
+                        </span>
+                      )}
+
+                      {seq.sequenceStatus === "replied" ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Replied
+                        </span>
+                      ) : seq.hasFollowUpDue ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse">
+                          <Bell className="w-3 h-3" />
+                          Follow-Up Due
+                        </span>
+                      ) : seq.sequenceStatus === "waiting_followup" ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#1C0D11] text-amber-300 border border-amber-500/20">
+                          <Clock className="w-2.5 h-2.5" />
+                          Follow-up {seq.daysUntilFollowUp}d wait
+                        </span>
+                      ) : emailSentCount === 0 ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-[#1C0D11] text-[#D6CEC5] border border-[#2C181B]">
+                          Draft Ready
+                        </span>
+                      ) : null}
+
+                      {seq.lastSentAt && emailSentCount > 0 && (
+                        <span className="text-[9px] font-mono text-[#8A8175]">
+                          {new Date(seq.lastSentAt).toLocaleDateString()}
+                        </span>
+                      )}
+                    </div>
                   </td>
 
                   {/* Quick Actions */}
@@ -287,30 +318,35 @@ export function OutreachSequenceTable({
                         <span>Edit</span>
                       </button>
 
-                      {targetEmailMsg && targetEmailMsg.status !== "sent" && targetEmailMsg.status !== "replied" && (
-                        <button
-                          type="button"
-                          onClick={() => onDirectSendEmail(targetEmailMsg.id)}
-                          disabled={isSendingThis || !canSendEmail}
-                          title={
-                            !seq.contactEmail
-                              ? "Click Edit to add recipient email first"
-                              : isBounced
-                              ? "Email previously bounced — click Edit to replace it"
-                              : seq.hasFollowUpDue
-                              ? "Send Follow-Up via safe guarded SMTP"
-                              : "Send Cold Email via safe guarded SMTP"
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-mono font-bold cursor-pointer disabled:opacity-45"
-                        >
-                          {isSendingThis ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Send className="w-3 h-3" />
-                          )}
-                          <span>{isSendingThis ? "..." : "Send"}</span>
-                        </button>
-                      )}
+                      {targetEmailMsg &&
+                        targetEmailMsg.status !== "sent" &&
+                        targetEmailMsg.status !== "replied" &&
+                        !awaitingCooldown && (
+                          <button
+                            type="button"
+                            onClick={() => onDirectSendEmail(targetEmailMsg.id)}
+                            disabled={isSendingThis || !canSendEmail}
+                            title={
+                              !seq.contactEmail
+                                ? "Click Edit to add recipient email first"
+                                : isBounced
+                                ? "Email previously bounced — click Edit to replace it"
+                                : seq.hasFollowUpDue
+                                ? "Send Follow-Up via safe guarded SMTP"
+                                : "Send Cold Email via safe guarded SMTP"
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-mono font-bold cursor-pointer disabled:opacity-45"
+                          >
+                            {isSendingThis ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Send className="w-3 h-3" />
+                            )}
+                            <span>
+                              {isSendingThis ? "..." : seq.hasFollowUpDue ? "Send Follow-Up" : "Send"}
+                            </span>
+                          </button>
+                        )}
 
                       {seq.linkedinMessage && (
                         <button

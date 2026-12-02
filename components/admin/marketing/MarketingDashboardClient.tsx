@@ -711,7 +711,7 @@ export function MarketingDashboardClient() {
     }
   };
 
-  // Sequence Box Grouping
+  // Sequence Box Grouping (newest prospects first)
   const sequenceGroups = useMemo(() => {
     const groupsMap = new Map<string, ProspectSequenceGroup>();
 
@@ -747,11 +747,23 @@ export function MarketingDashboardClient() {
             slug: matched.caseStudySlug
           },
           hasFollowUpDue: false,
+          emailSentCount: 0,
+          linkedinSentCount: 0,
+          lastSentAt: null,
+          newestCreatedAt: msg.created_at,
           sequenceStatus: "ready_initial"
         });
       }
 
       const grp = groupsMap.get(key)!;
+      if (
+        msg.created_at &&
+        (!grp.newestCreatedAt ||
+          new Date(msg.created_at).getTime() > new Date(grp.newestCreatedAt).getTime())
+      ) {
+        grp.newestCreatedAt = msg.created_at;
+      }
+
       if (msg.channel === "linkedin") {
         grp.linkedinMessage = msg;
       } else if (msg.message_type === "cold_email") {
@@ -764,25 +776,53 @@ export function MarketingDashboardClient() {
     const list = Array.from(groupsMap.values());
 
     list.forEach((grp) => {
+      const initialDone =
+        grp.initialEmail?.status === "sent" || grp.initialEmail?.status === "replied";
+      const followUpDone =
+        grp.followUpEmail?.status === "sent" || grp.followUpEmail?.status === "replied";
+      const linkedinDone =
+        grp.linkedinMessage?.status === "sent" || grp.linkedinMessage?.status === "replied";
+
+      grp.emailSentCount = (initialDone ? 1 : 0) + (followUpDone ? 1 : 0);
+      grp.linkedinSentCount = linkedinDone ? 1 : 0;
+
+      const sentTimestamps = [
+        grp.initialEmail?.sent_at,
+        grp.followUpEmail?.sent_at,
+        grp.linkedinMessage?.sent_at
+      ]
+        .filter((d): d is string => Boolean(d))
+        .sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+      grp.lastSentAt = sentTimestamps[0] || null;
+
       if (grp.initialEmail?.status === "replied" || grp.followUpEmail?.status === "replied") {
         grp.sequenceStatus = "replied";
-      } else if (grp.initialEmail?.status === "sent" && grp.initialEmail.sent_at) {
-        const sentTime = new Date(grp.initialEmail.sent_at).getTime();
+      } else if (grp.initialEmail?.status === "sent") {
+        const sentRef =
+          grp.initialEmail.sent_at || grp.initialEmail.updated_at || grp.initialEmail.created_at;
+        const sentTime = sentRef ? new Date(sentRef).getTime() : Date.now();
         const daysElapsed = (Date.now() - sentTime) / (1000 * 60 * 60 * 24);
 
         if (daysElapsed >= 4 && grp.followUpEmail?.status !== "sent") {
           grp.hasFollowUpDue = true;
           grp.sequenceStatus = "followup_due";
-        } else if (daysElapsed < 4 && grp.followUpEmail?.status !== "sent") {
-          grp.daysUntilFollowUp = Math.ceil(4 - daysElapsed);
+        } else if (grp.followUpEmail?.status !== "sent") {
+          grp.daysUntilFollowUp = Math.max(1, Math.ceil(4 - daysElapsed));
           grp.sequenceStatus = "waiting_followup";
-        } else if (grp.followUpEmail?.status === "sent") {
+        } else {
           grp.sequenceStatus = "completed";
         }
       } else if (grp.initialEmail?.status === "draft") {
         grp.sequenceStatus = "ready_initial";
       }
     });
+
+    // Always place newest sequences on top
+    list.sort(
+      (a, b) =>
+        new Date(b.newestCreatedAt || 0).getTime() -
+        new Date(a.newestCreatedAt || 0).getTime()
+    );
 
     return list;
   }, [outreachList]);
@@ -792,10 +832,17 @@ export function MarketingDashboardClient() {
     return sequenceGroups.filter((s) => s.hasFollowUpDue).length;
   }, [sequenceGroups]);
 
-  // Count pending review
-  const pendingReviewCount = useMemo(() => {
+  // Count waiting 4-day follow-up (sent 1x)
+  const waitingFollowUpCount = useMemo(() => {
     return sequenceGroups.filter(
-      (s) => s.initialEmail?.status === "draft" || s.linkedinMessage?.status === "draft"
+      (s) => s.sequenceStatus === "waiting_followup" || s.sequenceStatus === "followup_due"
+    ).length;
+  }, [sequenceGroups]);
+
+  // Count pending review (unsent Step 1 cold emails, or LinkedIn-only drafts)
+  const pendingReviewCount = useMemo(() => {
+    return sequenceGroups.filter((s) =>
+      s.initialEmail ? s.initialEmail.status === "draft" : s.linkedinMessage?.status === "draft"
     ).length;
   }, [sequenceGroups]);
 
@@ -803,8 +850,11 @@ export function MarketingDashboardClient() {
   const filteredSequences = useMemo(() => {
     return sequenceGroups.filter((grp) => {
       if (sequenceFilter === "followups_due") return grp.hasFollowUpDue;
-      if (sequenceFilter === "pending_review")
-        return grp.initialEmail?.status === "draft" || grp.linkedinMessage?.status === "draft";
+      if (sequenceFilter === "pending_review") {
+        return grp.initialEmail
+          ? grp.initialEmail.status === "draft"
+          : grp.linkedinMessage?.status === "draft";
+      }
       if (sequenceFilter === "active")
         return grp.sequenceStatus === "waiting_followup" || grp.sequenceStatus === "followup_due";
       if (sequenceFilter === "replied") return grp.sequenceStatus === "replied";
@@ -1520,7 +1570,7 @@ export function MarketingDashboardClient() {
                       : "text-[#8A8175] hover:text-white"
                   }`}
                 >
-                  Waiting 4 Days
+                  Waiting 4 Days ({waitingFollowUpCount})
                 </button>
                 <button
                   type="button"

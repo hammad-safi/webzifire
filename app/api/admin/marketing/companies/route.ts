@@ -52,7 +52,7 @@ export async function GET(req: Request) {
       });
     }
 
-    let query = supabase.from("b2b_companies").select("*").order("lead_score", { ascending: false });
+    let query = supabase.from("b2b_companies").select("*").order("created_at", { ascending: false });
 
     if (priority) {
       query = query.eq("lead_priority", priority);

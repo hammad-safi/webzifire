@@ -20,7 +20,7 @@ export async function GET(req: Request) {
     const limit = parseInt(searchParams.get("limit") || "250", 10);
 
     const supabase = getSupabaseAdmin();
-    let query = supabase.from("b2b_contacts").select("*, b2b_companies(name, domain, lead_score)").order("relevance_score", { ascending: false });
+    let query = supabase.from("b2b_contacts").select("*, b2b_companies(name, domain, lead_score)").order("created_at", { ascending: false });
 
     if (companyId) {
       query = query.eq("company_id", companyId);

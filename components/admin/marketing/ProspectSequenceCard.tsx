@@ -48,6 +48,10 @@ export interface ProspectSequenceGroup {
   followUpEmail?: OutreachRecord;
   hasFollowUpDue: boolean;
   daysUntilFollowUp?: number;
+  emailSentCount?: number;
+  linkedinSentCount?: number;
+  lastSentAt?: string | null;
+  newestCreatedAt?: string;
   sequenceStatus: "ready_initial" | "waiting_followup" | "followup_due" | "completed" | "replied";
 }
 
@@ -302,6 +306,27 @@ export function ProspectSequenceCard({
 
         {/* Status Indicators & Lead Score */}
         <div className="flex flex-wrap items-center gap-2">
+          {(sequence.emailSentCount ?? 0) > 0 && (
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+              title={
+                sequence.lastSentAt
+                  ? `Last sent on ${new Date(sequence.lastSentAt).toLocaleString()}`
+                  : "Email message has been sent"
+              }
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Sent {sequence.emailSentCount}x</span>
+            </span>
+          )}
+
+          {(sequence.linkedinSentCount ?? 0) > 0 && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono bg-sky-500/20 text-sky-300 border border-sky-500/30">
+              <Linkedin className="w-3 h-3" />
+              <span>LI Sent {sequence.linkedinSentCount}x</span>
+            </span>
+          )}
+
           {sequence.hasFollowUpDue ? (
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse">
               <Bell className="w-3.5 h-3.5" />
@@ -317,11 +342,11 @@ export function ProspectSequenceCard({
               <CheckCircle2 className="w-3 h-3" />
               Client Replied
             </span>
-          ) : (
+          ) : (sequence.emailSentCount ?? 0) === 0 ? (
             <span className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-[#1C0D11] text-[#8A8175] border border-[#2C181B]">
               Ready for Review
             </span>
-          )}
+          ) : null}
 
           {sequence.leadScore !== undefined && (
             <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-[#1C0D11] text-[#D6334A] border border-[#2C181B]">
