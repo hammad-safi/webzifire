@@ -26,7 +26,7 @@ export async function GET(req: Request) {
     const limit = parseInt(searchParams.get("limit") || "500", 10);
 
     const supabase = getSupabaseAdmin();
-    let query = supabase.from("b2b_outreach").select("*, b2b_companies(name, domain, lead_score), b2b_contacts(full_name, job_title, email, email_status, linkedin_url)").order("created_at", { ascending: false });
+    let query = supabase.from("b2b_outreach").select("*, b2b_companies(name, domain, lead_score, linkedin_url), b2b_contacts(full_name, job_title, email, email_status, linkedin_url)").order("created_at", { ascending: false });
 
     if (status) {
       query = query.eq("status", status);

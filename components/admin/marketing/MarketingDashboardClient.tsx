@@ -588,24 +588,89 @@ export function MarketingDashboardClient() {
     await loadData();
   };
 
-  // Launch on LinkedIn
-  const handleLaunchLinkedIn = (msg: OutreachRecord) => {
+  // Launch on LinkedIn (resolves direct /in/ profile or company People directory instead of search)
+  const handleLaunchLinkedIn = async (msg: OutreachRecord) => {
     copyText(msg.message_content, msg.id);
-    const linkedinUrl = msg.b2b_contacts?.linkedin_url;
-    if (linkedinUrl && linkedinUrl.startsWith("http")) {
-      window.open(linkedinUrl, "_blank");
-    } else {
-      window.open(
+    const existingUrl = msg.b2b_contacts?.linkedin_url || "";
+    const isDirectProfile =
+      /linkedin\.com\/in\//i.test(existingUrl) && !/search\/results/i.test(existingUrl);
+
+    if (isDirectProfile) {
+      window.open(existingUrl, "_blank");
+      setBanner({
+        type: "ok",
+        text: "LinkedIn connection note copied! Direct profile opened in new tab."
+      });
+      return;
+    }
+
+    // Open blank window synchronously inside click event so popup blockers allow redirecting after fetch
+    const popup = window.open("about:blank", "_blank");
+    try {
+      const res = await fetch("/api/admin/marketing/contacts/resolve-linkedin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contact_id: msg.contact_id,
+          company_id: msg.company_id
+        })
+      });
+      const json = await res.json().catch(() => ({}));
+      const targetUrl =
+        json?.resolved_url ||
+        (existingUrl && !/search\/results/i.test(existingUrl) ? existingUrl : null) ||
+        `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(
+          msg.b2b_companies?.name ? `${msg.b2b_companies.name} founder` : msg.b2b_contacts?.full_name || ""
+        )}`;
+
+      if (popup && !popup.closed) {
+        popup.location.href = targetUrl;
+      } else {
+        window.open(targetUrl, "_blank");
+      }
+
+      if (json?.resolved_type === "profile" || json?.resolved_type === "company_people") {
+        setOutreachList((prev) =>
+          prev.map((item) =>
+            msg.contact_id && item.contact_id === msg.contact_id && item.b2b_contacts
+              ? {
+                  ...item,
+                  b2b_contacts: {
+                    ...item.b2b_contacts,
+                    linkedin_url: targetUrl,
+                    ...(json.founder_name && /founder lead|decision-maker/i.test(item.b2b_contacts.full_name || "")
+                      ? { full_name: json.founder_name }
+                      : {})
+                  }
+                }
+              : item
+          )
+        );
+      }
+
+      setBanner({
+        type: "ok",
+        text:
+          json?.resolved_type === "profile"
+            ? "LinkedIn note copied! Resolved and opened direct /in/ profile."
+            : json?.resolved_type === "company_people"
+            ? "LinkedIn note copied! Opened company's People directory to pick the Founder/CTO."
+            : "LinkedIn note copied! Opened LinkedIn lookup (you can paste the exact /in/ profile URL via Edit)."
+      });
+    } catch {
+      const fallbackUrl =
+        existingUrl ||
         `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(
           msg.b2b_contacts?.full_name || ""
-        )}`,
-        "_blank"
-      );
+        )}`;
+      if (popup && !popup.closed) {
+        popup.location.href = fallbackUrl;
+      }
+      setBanner({
+        type: "ok",
+        text: "LinkedIn connection note copied! Profile lookup opened in new tab."
+      });
     }
-    setBanner({
-      type: "ok",
-      text: "LinkedIn connection note copied! Profile opened in new tab—paste and connect safely."
-    });
   };
 
   // Send via WhatsApp Web
@@ -1714,18 +1779,18 @@ export function MarketingDashboardClient() {
                   onApproveOutreach={handleApproveOutreach}
                   onMarkSentOutreach={handleMarkSentOutreach}
                   onMarkReplied={handleMarkReplied}
-                  onOutreachUpdated={(outreachId, updatedSubject, updatedContent, updatedEmail) => {
+                  onOutreachUpdated={(outreachId, updatedSubject, updatedContent, updatedEmail, updatedLinkedInUrl) => {
                     setOutreachList((prev) =>
                       prev.map((item) => {
                         const matchItem = item.id === outreachId;
                         const matchContact =
-                          updatedEmail !== undefined &&
+                          (updatedEmail !== undefined || updatedLinkedInUrl !== undefined) &&
                           item.contact_id &&
                           item.b2b_contacts &&
                           item.id === outreachId;
                         const targetContactId = prev.find((p) => p.id === outreachId)?.contact_id;
                         const sameContact =
-                          updatedEmail !== undefined &&
+                          (updatedEmail !== undefined || updatedLinkedInUrl !== undefined) &&
                           targetContactId &&
                           item.contact_id === targetContactId &&
                           item.b2b_contacts;
@@ -1736,8 +1801,15 @@ export function MarketingDashboardClient() {
                             ? {
                                 b2b_contacts: {
                                   ...item.b2b_contacts,
-                                  email: updatedEmail || undefined,
-                                  email_status: updatedEmail ? "verified" : "missing"
+                                  ...(updatedEmail !== undefined
+                                    ? {
+                                        email: updatedEmail || undefined,
+                                        email_status: updatedEmail ? "verified" : "missing"
+                                      }
+                                    : {}),
+                                  ...(updatedLinkedInUrl !== undefined
+                                    ? { linkedin_url: updatedLinkedInUrl || undefined }
+                                    : {})
                                 }
                               }
                             : {})
@@ -1757,12 +1829,12 @@ export function MarketingDashboardClient() {
                     isSelected={selectedSeqKeys.has(seq.key)}
                     onToggleSelect={handleToggleSelectKey}
                     onSendWhatsApp={handleSendWhatsApp}
-                    onOutreachUpdated={(outreachId, updatedSubject, updatedContent, updatedEmail) => {
+                    onOutreachUpdated={(outreachId, updatedSubject, updatedContent, updatedEmail, updatedLinkedInUrl) => {
                       setOutreachList((prev) =>
                         prev.map((item) => {
                           const matchItem = item.id === outreachId;
                           const matchContact =
-                            updatedEmail !== undefined &&
+                            (updatedEmail !== undefined || updatedLinkedInUrl !== undefined) &&
                             seq.contactId &&
                             item.contact_id === seq.contactId &&
                             item.b2b_contacts;
@@ -1773,8 +1845,15 @@ export function MarketingDashboardClient() {
                               ? {
                                   b2b_contacts: {
                                     ...item.b2b_contacts,
-                                    email: updatedEmail || undefined,
-                                    email_status: updatedEmail ? "verified" : "missing"
+                                    ...(updatedEmail !== undefined
+                                      ? {
+                                          email: updatedEmail || undefined,
+                                          email_status: updatedEmail ? "verified" : "missing"
+                                        }
+                                      : {}),
+                                    ...(updatedLinkedInUrl !== undefined
+                                      ? { linkedin_url: updatedLinkedInUrl || undefined }
+                                      : {})
                                   }
                                 }
                               : {})

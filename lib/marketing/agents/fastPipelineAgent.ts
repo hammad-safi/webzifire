@@ -2,7 +2,12 @@ import { callGeminiStructuredJson } from "@/lib/automation/geminiClient";
 import { B2BCampaign, B2BOpportunity, LeadPriority, OpportunityType, OutreachChannel, OutreachMessageType, ScoreRationale } from "@/lib/marketing/types";
 import { calculateLeadPriority } from "@/lib/marketing/verifier";
 import { matchPortfolioProof } from "@/lib/marketing/portfolioMatcher";
-import { extractSitePublicEmails } from "@/lib/marketing/emailDiscovery";
+import {
+  extractSiteContactInfo,
+  isDirectLinkedInCompanyUrl,
+  isDirectLinkedInProfileUrl,
+  SiteContactInfo,
+} from "@/lib/marketing/emailDiscovery";
 import {
   buildSpaciousColdEmail,
   buildSpaciousFollowUpEmail,
@@ -73,11 +78,13 @@ interface RawUnifiedGeminiResponse {
 
 function buildDeterministicBundle(
   candidate: DiscoveredCompanyCandidate,
-  siteEmails: string[] = []
+  siteInfo: SiteContactInfo = { emails: [], personLinkedInUrls: [] }
 ): UnifiedProspectBundle {
   const matchedProof = matchPortfolioProof(candidate.industry, candidate.discovery_reason, ["React", "Next.js", "TypeScript"]);
   const domain = candidate.domain;
-  const realSiteEmail = siteEmails[0] || undefined;
+  const realSiteEmail = siteInfo.emails[0] || undefined;
+  const realPersonLinkedIn = siteInfo.personLinkedInUrls[0] || undefined;
+  const realCompanyLinkedIn = siteInfo.companyLinkedInUrl || undefined;
   const score = 78;
   const priority: LeadPriority = calculateLeadPriority(score);
 
@@ -99,7 +106,7 @@ function buildDeterministicBundle(
       products: [candidate.name],
       services: [candidate.industry],
       tech_stack: ["React", "Next.js", "TypeScript", "Node.js", "PostgreSQL"],
-      linkedin_url: `https://www.linkedin.com/company/${domain.split(".")[0]}`,
+      linkedin_url: realCompanyLinkedIn || undefined,
       official_email: realSiteEmail,
       growth_signals: ["Active product roadmap and web presence"],
       potential_needs: [
@@ -131,7 +138,9 @@ function buildDeterministicBundle(
         full_name: `${candidate.name} Engineering / Founder Lead`,
         job_title: "Founder / CTO",
         department: "Engineering & Product",
-        linkedin_url: `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(candidate.name + " Founder CTO")}`,
+        linkedin_url:
+          realPersonLinkedIn ||
+          (realCompanyLinkedIn ? `${realCompanyLinkedIn}/people/` : undefined),
         email: realSiteEmail,
         email_status: realSiteEmail ? "verified" : "missing",
         is_decision_maker: true,
@@ -193,12 +202,25 @@ export async function analyzeAndPitchCompanyFast(
     campaign.tech_keywords
   );
 
-  // Extract real public contact emails directly from the target website (1.8s cap)
-  const siteEmails: string[] = await extractSitePublicEmails(candidate.website_url, candidate.domain).catch(() => []);
+  // Extract real public contact emails and LinkedIn links directly from the target website (2s cap)
+  const siteInfo: SiteContactInfo = await extractSiteContactInfo(
+    candidate.website_url,
+    candidate.domain
+  ).catch(() => ({ emails: [], personLinkedInUrls: [] }));
+  const siteEmails = siteInfo.emails;
   const siteEmailHint =
     siteEmails.length > 0
       ? `Verified public emails found on site: ${siteEmails.join(", ")}`
       : "No public email found on site — NEVER invent or guess 'hello@domain' if unknown; set email to null and email_status to 'missing'.";
+  const siteLinkedInHint =
+    siteInfo.personLinkedInUrls.length > 0 || siteInfo.companyLinkedInUrl
+      ? `LinkedIn links found on site: ${[
+          ...siteInfo.personLinkedInUrls,
+          siteInfo.companyLinkedInUrl,
+        ]
+          .filter(Boolean)
+          .join(", ")}`
+      : "No direct LinkedIn URL found on site HTML — output linkedin_url as null unless you know the exact real https://www.linkedin.com/in/<slug> profile URL (NEVER output /search/ URLs).";
 
   const nicheCopy = getNicheServiceCopy({
     companyName: candidate.name,
@@ -218,6 +240,7 @@ Target Company:
 - Niche Angle (${nicheCopy.vertical}): ${nicheCopy.capabilitiesLine}
 - Reason: ${candidate.discovery_reason}
 - ${siteEmailHint}
+- ${siteLinkedInHint}
 
 TASK: Output ONE concise JSON object covering:
 1. Company research summary, likely tech stack, 2-3 growth signals, 2-3 engineering needs.
@@ -308,25 +331,36 @@ Output STRICT JSON:
     });
 
     if (!data) {
-      return buildDeterministicBundle(candidate, siteEmails);
+      return buildDeterministicBundle(candidate, siteInfo);
     }
 
-    const fallback = buildDeterministicBundle(candidate, siteEmails);
+    const fallback = buildDeterministicBundle(candidate, siteInfo);
     const score = Math.max(0, Math.min(100, Math.round(data.lead_score ?? 78)));
     const priority = calculateLeadPriority(score);
 
     const contacts: DecisionMakerCandidate[] =
       Array.isArray(data.contacts) && data.contacts.length > 0
-        ? data.contacts.map((c) => {
+        ? data.contacts.map((c, idx) => {
             const candidateEmail =
               c.email && !/^hello@/i.test(c.email)
                 ? c.email
                 : siteEmails[0] || undefined;
+
+            const candidateLinkedIn = isDirectLinkedInProfileUrl(c.linkedin_url)
+              ? c.linkedin_url!.trim()
+              : siteInfo.personLinkedInUrls[idx] ||
+                siteInfo.personLinkedInUrls[0] ||
+                (isDirectLinkedInCompanyUrl(data.linkedin_url)
+                  ? `${data.linkedin_url!.replace(/\/+$/, "")}/people/`
+                  : siteInfo.companyLinkedInUrl
+                  ? `${siteInfo.companyLinkedInUrl}/people/`
+                  : undefined);
+
             return {
               full_name: c.full_name || `${candidate.name} Lead`,
               job_title: c.job_title || "Founder / CTO",
               department: c.department || "Engineering",
-              linkedin_url: c.linkedin_url,
+              linkedin_url: candidateLinkedIn,
               email: candidateEmail,
               email_status: candidateEmail
                 ? siteEmails.includes(candidateEmail.toLowerCase())
@@ -389,7 +423,9 @@ Output STRICT JSON:
         products: Array.isArray(data.products) ? data.products : [],
         services: Array.isArray(data.services) ? data.services : [],
         tech_stack: Array.isArray(data.tech_stack) && data.tech_stack.length > 0 ? data.tech_stack : fallback.research.tech_stack,
-        linkedin_url: data.linkedin_url || fallback.research.linkedin_url,
+        linkedin_url: isDirectLinkedInCompanyUrl(data.linkedin_url)
+          ? data.linkedin_url
+          : siteInfo.companyLinkedInUrl || fallback.research.linkedin_url,
         official_email: data.official_email || fallback.research.official_email,
         phone: data.phone,
         growth_signals: Array.isArray(data.growth_signals) ? data.growth_signals : fallback.research.growth_signals,
@@ -409,6 +445,6 @@ Output STRICT JSON:
     };
   } catch (err) {
     console.warn(`[FastPipelineAgent] Fallback triggered for ${candidate.name}:`, err instanceof Error ? err.message : String(err));
-    return buildDeterministicBundle(candidate, siteEmails);
+    return buildDeterministicBundle(candidate, siteInfo);
   }
 }

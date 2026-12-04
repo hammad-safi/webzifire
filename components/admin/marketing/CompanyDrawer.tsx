@@ -170,14 +170,48 @@ export function CompanyDrawer({
     }
   };
 
-  const handleLaunchLinkedIn = (msg: OutreachRecord) => {
+  const handleLaunchLinkedIn = async (msg: OutreachRecord) => {
     copyText(msg.message_content, msg.id);
     const contact = contacts.find((c) => c.id === msg.contact_id);
-    const url = contact?.linkedin_url || company?.linkedin_url;
-    if (url && url.startsWith("http")) {
-      window.open(url, "_blank");
-    } else {
-      window.open(`https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(contact?.full_name || "")}`, "_blank");
+    const existingUrl = contact?.linkedin_url || "";
+    const isDirectProfile =
+      /linkedin\.com\/in\//i.test(existingUrl) && !/search\/results/i.test(existingUrl);
+
+    if (isDirectProfile) {
+      window.open(existingUrl, "_blank");
+      return;
+    }
+
+    const popup = window.open("about:blank", "_blank");
+    try {
+      const res = await fetch("/api/admin/marketing/contacts/resolve-linkedin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contact_id: msg.contact_id,
+          company_id: msg.company_id
+        })
+      });
+      const json = await res.json().catch(() => ({}));
+      const targetUrl =
+        json?.resolved_url ||
+        (company?.linkedin_url ? `${company.linkedin_url.replace(/\/+$/, "")}/people/` : null) ||
+        `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(
+          contact?.full_name || company?.name || ""
+        )}`;
+      if (popup && !popup.closed) {
+        popup.location.href = targetUrl;
+      } else {
+        window.open(targetUrl, "_blank");
+      }
+    } catch {
+      const fallbackUrl =
+        existingUrl ||
+        company?.linkedin_url ||
+        `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(contact?.full_name || "")}`;
+      if (popup && !popup.closed) {
+        popup.location.href = fallbackUrl;
+      }
     }
   };
 

@@ -73,7 +73,8 @@ interface ProspectSequenceCardProps {
     outreachId: string,
     updatedSubject: string | null,
     updatedContent: string,
-    updatedEmail?: string | null
+    updatedEmail?: string | null,
+    updatedLinkedInUrl?: string | null
   ) => void;
 }
 
@@ -100,17 +101,26 @@ export function ProspectSequenceCard({
   // Inline editing state
   const [isEditing, setIsEditing] = useState(false);
   const [draftEmail, setDraftEmail] = useState("");
+  const [draftLinkedinUrl, setDraftLinkedinUrl] = useState("");
   const [draftSubject, setDraftSubject] = useState("");
   const [draftBody, setDraftBody] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [localEdits, setLocalEdits] = useState<Record<string, { subject: string | null; message_content: string }>>({});
   const [localEmailEdit, setLocalEmailEdit] = useState<{ email: string | null; status: string } | null>(null);
+  const [localLinkedinEdit, setLocalLinkedinEdit] = useState<string | null | undefined>(undefined);
 
   const effectiveEmail = localEmailEdit ? localEmailEdit.email : sequence.contactEmail || null;
   const effectiveEmailStatus = localEmailEdit
     ? localEmailEdit.status
     : sequence.contactEmailStatus || (effectiveEmail ? "unverified" : "missing");
+  const effectiveLinkedinUrl =
+    localLinkedinEdit !== undefined ? localLinkedinEdit : sequence.linkedinUrl || null;
+  const isDirectLinkedinProfile = Boolean(
+    effectiveLinkedinUrl &&
+      /linkedin\.com\/in\//i.test(effectiveLinkedinUrl) &&
+      !/search\/results/i.test(effectiveLinkedinUrl)
+  );
 
   const rawActiveMsg: OutreachRecord | undefined =
     activeStep === "initial_email"
@@ -136,6 +146,11 @@ export function ProspectSequenceCard({
   const handleStartEdit = () => {
     if (!activeMsg) return;
     setDraftEmail(effectiveEmail || "");
+    setDraftLinkedinUrl(
+      effectiveLinkedinUrl && !/search\/results/i.test(effectiveLinkedinUrl)
+        ? effectiveLinkedinUrl
+        : ""
+    );
     setDraftSubject(activeMsg.subject || "");
     setDraftBody(activeMsg.message_content || "");
     setEditError(null);
@@ -157,6 +172,12 @@ export function ProspectSequenceCard({
     const cleanEmail = draftEmail.trim();
     if (cleanEmail && !/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleanEmail)) {
       setEditError("Recipient email format is invalid.");
+      return;
+    }
+
+    const cleanLinkedin = draftLinkedinUrl.trim();
+    if (cleanLinkedin && !/^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\//i.test(cleanLinkedin)) {
+      setEditError("LinkedIn URL must start with https://www.linkedin.com/...");
       return;
     }
 
@@ -183,26 +204,45 @@ export function ProspectSequenceCard({
         return;
       }
 
-      // Also persist updated recipient email if changed and contactId exists
+      // Also persist updated recipient email and/or LinkedIn URL if changed and contactId exists
       let updatedEmailOut: string | null | undefined = undefined;
-      if (sequence.contactId && cleanEmail !== (effectiveEmail || "")) {
+      let updatedLinkedinOut: string | null | undefined = undefined;
+      const currentSavedLinkedin =
+        effectiveLinkedinUrl && !/search\/results/i.test(effectiveLinkedinUrl)
+          ? effectiveLinkedinUrl
+          : "";
+      const emailChanged = cleanEmail !== (effectiveEmail || "");
+      const linkedinChanged = cleanLinkedin !== currentSavedLinkedin;
+
+      if (sequence.contactId && (emailChanged || linkedinChanged)) {
+        const contactPatch: Record<string, any> = { id: sequence.contactId };
         const nextStatus = cleanEmail ? "verified" : "missing";
+        if (emailChanged) {
+          contactPatch.email = cleanEmail || null;
+          contactPatch.email_status = nextStatus;
+        }
+        if (linkedinChanged) {
+          contactPatch.linkedin_url = cleanLinkedin || null;
+        }
+
         const cRes = await fetch("/api/admin/marketing/contacts", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: sequence.contactId,
-            email: cleanEmail || null,
-            email_status: nextStatus
-          })
+          body: JSON.stringify(contactPatch)
         });
         if (!cRes.ok) {
           const cJson = await cRes.json().catch(() => ({}));
-          setEditError(cJson?.error || "Saved text, but failed updating recipient email.");
+          setEditError(cJson?.error || "Saved text, but failed updating contact details.");
           return;
         }
-        setLocalEmailEdit({ email: cleanEmail || null, status: nextStatus });
-        updatedEmailOut = cleanEmail || null;
+        if (emailChanged) {
+          setLocalEmailEdit({ email: cleanEmail || null, status: nextStatus });
+          updatedEmailOut = cleanEmail || null;
+        }
+        if (linkedinChanged) {
+          setLocalLinkedinEdit(cleanLinkedin || null);
+          updatedLinkedinOut = cleanLinkedin || null;
+        }
       }
 
       setLocalEdits((prev) => ({
@@ -210,7 +250,7 @@ export function ProspectSequenceCard({
         [activeMsg.id]: { subject: nextSubject, message_content: nextBody }
       }));
       setIsEditing(false);
-      onOutreachUpdated?.(activeMsg.id, nextSubject, nextBody, updatedEmailOut);
+      onOutreachUpdated?.(activeMsg.id, nextSubject, nextBody, updatedEmailOut, updatedLinkedinOut);
     } catch (err: any) {
       setEditError(err?.message || "Network error saving changes.");
     } finally {
@@ -284,18 +324,38 @@ export function ProspectSequenceCard({
                   <span>No verified email yet — use Edit Text to add or connect via LinkedIn</span>
                 </span>
               )}
-            {sequence.linkedinUrl && (
+            {isDirectLinkedinProfile && effectiveLinkedinUrl ? (
               <a
-                href={sequence.linkedinUrl}
+                href={effectiveLinkedinUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1 text-sky-400 hover:text-sky-300 transition-colors"
+                title="Direct LinkedIn profile URL"
               >
                 <Linkedin className="w-3 h-3" />
                 <span>LinkedIn Profile</span>
                 <ExternalLink className="w-2.5 h-2.5" />
               </a>
-            )}
+            ) : (sequence.linkedinMessage || sequence.initialEmail || sequence.followUpEmail) ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onLaunchLinkedIn(
+                    (sequence.linkedinMessage || sequence.initialEmail || sequence.followUpEmail)!
+                  )
+                }
+                className="flex items-center gap-1 text-amber-300/90 hover:text-sky-300 transition-colors cursor-pointer"
+                title="Resolve direct LinkedIn /in/ profile or company People directory"
+              >
+                <Linkedin className="w-3 h-3" />
+                <span>
+                  {effectiveLinkedinUrl && /linkedin\.com\/company\//i.test(effectiveLinkedinUrl)
+                    ? "Company People"
+                    : "Find LinkedIn Profile"}
+                </span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </button>
+            ) : null}
             {sequence.companyDomain && (
               <span className="text-[#635B50]">
                 domain: {sequence.companyDomain}
@@ -552,10 +612,23 @@ export function ProspectSequenceCard({
 
             {/* Message Body (Editable or Preview) */}
             {isEditing ? (
-              <div className="space-y-2">
-                <label className="text-[10px] font-mono uppercase text-[#8A8175] block">
-                  Message Content (Editable):
-                </label>
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-mono uppercase text-[#8A8175] block">
+                    Direct LinkedIn Profile URL (https://www.linkedin.com/in/...):
+                  </label>
+                  <input
+                    type="url"
+                    value={draftLinkedinUrl}
+                    onChange={(e) => setDraftLinkedinUrl(e.target.value)}
+                    placeholder="https://www.linkedin.com/in/founder-name"
+                    className="w-full p-2.5 rounded-xl bg-[#180A0E] border border-[#2C181B] focus:border-[#D6334A] text-xs font-mono text-white focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-[10px] font-mono uppercase text-[#8A8175] block">
+                    Message Content (Editable):
+                  </label>
                 <textarea
                   rows={8}
                   value={draftBody}
@@ -584,6 +657,7 @@ export function ProspectSequenceCard({
                     <X className="w-3.5 h-3.5" />
                     <span>Cancel</span>
                   </button>
+                </div>
                 </div>
               </div>
             ) : (

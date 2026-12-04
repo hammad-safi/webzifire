@@ -38,7 +38,8 @@ interface OutreachSequenceTableProps {
     outreachId: string,
     updatedSubject: string | null,
     updatedContent: string,
-    updatedEmail?: string | null
+    updatedEmail?: string | null,
+    updatedLinkedInUrl?: string | null
   ) => void;
 }
 
@@ -205,17 +206,36 @@ export function OutreachSequenceTable({
                         </span>
                       )}
 
-                      {seq.linkedinUrl && (
+                      {seq.linkedinUrl &&
+                      /linkedin\.com\/in\//i.test(seq.linkedinUrl) &&
+                      !/search\/results/i.test(seq.linkedinUrl) ? (
                         <a
                           href={seq.linkedinUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300"
+                          title="Direct LinkedIn personal profile"
                         >
                           <Linkedin className="w-3 h-3" />
                           <span>LinkedIn Profile</span>
                         </a>
-                      )}
+                      ) : (seq.linkedinMessage || targetEmailMsg) ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onLaunchLinkedIn((seq.linkedinMessage || targetEmailMsg)!)
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] text-amber-300/90 hover:text-sky-300 cursor-pointer"
+                          title="Resolve direct LinkedIn /in/ profile or company People directory"
+                        >
+                          <Linkedin className="w-3 h-3" />
+                          <span>
+                            {seq.linkedinUrl && /linkedin\.com\/company\//i.test(seq.linkedinUrl)
+                              ? "Company People"
+                              : "Find Profile"}
+                          </span>
+                        </button>
+                      ) : null}
                     </div>
                   </td>
 

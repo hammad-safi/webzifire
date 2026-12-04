@@ -68,26 +68,76 @@ export async function verifyDomainHasMx(domainOrEmail: string): Promise<{
   }
 }
 
+export interface SiteContactInfo {
+  emails: string[];
+  personLinkedInUrls: string[];
+  companyLinkedInUrl?: string;
+}
+
+const INVALID_LINKEDIN_SLUGS = new Set([
+  "share",
+  "sharing",
+  "company",
+  "school",
+  "in",
+  "pub",
+  "feed",
+  "jobs",
+  "learning",
+  "sales",
+  "recruiter",
+  "placeholder",
+]);
+
+export function isDirectLinkedInProfileUrl(url?: string | null): boolean {
+  if (!url || typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (/search\/results|\.\.\.|alex-mercer|example|john-doe/i.test(trimmed)) return false;
+  const match = trimmed.match(
+    /^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/([a-zA-Z0-9._%-]{2,90})\/?(?:\?.*)?$/i
+  );
+  if (!match) return false;
+  return !INVALID_LINKEDIN_SLUGS.has(match[1].toLowerCase());
+}
+
+export function isDirectLinkedInCompanyUrl(url?: string | null): boolean {
+  if (!url || typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (/search\/results|\.\.\.|example/i.test(trimmed)) return false;
+  const match = trimmed.match(
+    /^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/company\/([a-zA-Z0-9._%-]{2,90})(?:\/people)?\/?(?:\?.*)?$/i
+  );
+  if (!match) return false;
+  const slug = match[1].toLowerCase();
+  return !INVALID_LINKEDIN_SLUGS.has(slug) && slug !== "linkedin";
+}
+
 /**
- * Fetches public homepage and /contact page (1.8s cap) to extract real published emails
- * instead of guessing unverified `hello@domain` mailboxes.
+ * Fetches public homepage, /contact, /about, and /team pages (2s cap)
+ * to extract real published emails AND direct LinkedIn profile/company URLs.
  */
-export async function extractSitePublicEmails(
+export async function extractSiteContactInfo(
   websiteUrl: string,
   domain: string
-): Promise<string[]> {
+): Promise<SiteContactInfo> {
   const cleanDomain = normalizeDomain(domain || websiteUrl);
-  if (!cleanDomain) return [];
+  if (!cleanDomain) return { emails: [], personLinkedInUrls: [] };
 
   const baseUrl = websiteUrl.startsWith("http")
     ? websiteUrl.replace(/\/+$/, "")
     : `https://${cleanDomain}`;
 
-  const urls = [baseUrl, `${baseUrl}/contact`, `${baseUrl}/about`];
+  const urls = [
+    baseUrl,
+    `${baseUrl}/contact`,
+    `${baseUrl}/about`,
+    `${baseUrl}/about-us`,
+    `${baseUrl}/team`,
+  ];
 
   const fetchHtml = async (url: string): Promise<string> => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
+    const timer = setTimeout(() => controller.abort(), 2000);
     try {
       const res = await fetch(url, {
         headers: {
@@ -100,7 +150,7 @@ export async function extractSitePublicEmails(
       clearTimeout(timer);
       if (!res.ok) return "";
       const text = await res.text();
-      return text.slice(0, 200000);
+      return text.slice(0, 220000);
     } catch {
       clearTimeout(timer);
       return "";
@@ -109,7 +159,7 @@ export async function extractSitePublicEmails(
 
   const pages = await Promise.all(urls.map(fetchHtml));
   const combined = pages.join("\n");
-  if (!combined) return [];
+  if (!combined) return { emails: [], personLinkedInUrls: [] };
 
   const matches = combined.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,15}/g) || [];
   const seen = new Set<string>();
@@ -131,5 +181,43 @@ export async function extractSitePublicEmails(
     }
   }
 
-  return [...domainMatches, ...otherMatches].slice(0, 5);
+  const rawLinkedIn =
+    combined.match(
+      /https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/(?:in|company)\/[a-zA-Z0-9._%-]{2,90}/gi
+    ) || [];
+
+  const personSeen = new Set<string>();
+  const personLinkedInUrls: string[] = [];
+  let companyLinkedInUrl: string | undefined;
+
+  for (const rawUrl of rawLinkedIn) {
+    const cleaned = rawUrl.replace(/\/+$/, "").split("?")[0];
+    if (isDirectLinkedInProfileUrl(cleaned)) {
+      const normalized = cleaned.replace(/^http:\/\//i, "https://");
+      if (!personSeen.has(normalized.toLowerCase())) {
+        personSeen.add(normalized.toLowerCase());
+        personLinkedInUrls.push(normalized);
+      }
+    } else if (!companyLinkedInUrl && isDirectLinkedInCompanyUrl(cleaned)) {
+      companyLinkedInUrl = cleaned.replace(/^http:\/\//i, "https://");
+    }
+  }
+
+  return {
+    emails: [...domainMatches, ...otherMatches].slice(0, 5),
+    personLinkedInUrls: personLinkedInUrls.slice(0, 5),
+    companyLinkedInUrl,
+  };
+}
+
+/**
+ * Fetches public homepage and /contact page (1.8s cap) to extract real published emails
+ * instead of guessing unverified `hello@domain` mailboxes.
+ */
+export async function extractSitePublicEmails(
+  websiteUrl: string,
+  domain: string
+): Promise<string[]> {
+  const info = await extractSiteContactInfo(websiteUrl, domain);
+  return info.emails;
 }
