@@ -10,10 +10,12 @@ interface PricingRate {
 
 // Conservative published Gemini API pricing (USD) for dashboard cost estimation
 const MODEL_PRICING: Record<string, PricingRate> = {
+  "gemini-flash-lite-latest": { inputPerMillion: 0.15, outputPerMillion: 1.25 },
+  "gemini-3.5-flash-lite": { inputPerMillion: 0.15, outputPerMillion: 1.25 },
+  "gemini-3-flash-preview": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
   "gemini-3.8-flash": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
   "gemini-3.7-flash": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
   "gemini-flash-latest": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
-  "gemini-flash-lite-latest": { inputPerMillion: 0.15, outputPerMillion: 1.25 },
   "gemini-3.1-pro-preview": { inputPerMillion: 1.25, outputPerMillion: 10.0 },
   "gemini-pro-latest": { inputPerMillion: 1.25, outputPerMillion: 5.0 },
   "gemini-2.5-flash-image": { inputPerMillion: 0.30, outputPerMillion: 2.50, perImage: 0.039 },
@@ -212,10 +214,12 @@ export async function callGeminiGroundedSearch(params: {
     `[GeminiClient] Search grounding unavailable (${lastErrorMsg.slice(0, 80)}). Synthesizing via ${model} deep architecture knowledge.`
   );
   const fallbackModels = [
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
     "gemini-3.8-flash",
     "gemini-flash-latest",
     "gemini-3.7-flash",
-    "gemini-flash-lite-latest",
   ];
   for (const fbModel of fallbackModels) {
     const startFb = Date.now();
@@ -275,11 +279,12 @@ export async function callGeminiStructuredJson<T>(params: {
   maxModelAttempts?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   const allCandidateModels = [
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
     "gemini-3.8-flash",
     "gemini-flash-latest",
     "gemini-3.7-flash",
-    "gemini-flash-lite-latest",
-    "gemini-3.1-pro-preview",
   ];
   const candidateModels = params.maxModelAttempts
     ? allCandidateModels.slice(0, params.maxModelAttempts)

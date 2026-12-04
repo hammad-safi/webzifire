@@ -49,6 +49,25 @@ import {
 } from "@/lib/marketing/types";
 import { ProspectingPreset } from "@/lib/marketing/agents/companyFinder";
 
+function getSequenceTargetEmailMsg(grp: ProspectSequenceGroup) {
+  return grp.hasFollowUpDue && grp.followUpEmail
+    ? grp.followUpEmail
+    : grp.initialEmail?.status === "sent" && grp.followUpEmail
+    ? grp.followUpEmail
+    : grp.initialEmail;
+}
+
+function isSequenceBulkEligible(grp: ProspectSequenceGroup) {
+  const targetMsg = getSequenceTargetEmailMsg(grp);
+  return (
+    Boolean(grp.contactEmail) &&
+    grp.contactEmailStatus === "verified" &&
+    Boolean(targetMsg) &&
+    targetMsg?.status !== "sent" &&
+    targetMsg?.status !== "replied"
+  );
+}
+
 export function MarketingDashboardClient() {
   // Intuitive 3-Step Mode + Advanced Explorer
   const [activeStepTab, setActiveStepTab] = useState<
@@ -460,24 +479,6 @@ export function MarketingDashboardClient() {
     } finally {
       setSendingEmailId(null);
     }
-  };
-
-  const getSequenceTargetEmailMsg = (grp: ProspectSequenceGroup) =>
-    grp.hasFollowUpDue && grp.followUpEmail
-      ? grp.followUpEmail
-      : grp.initialEmail?.status === "sent" && grp.followUpEmail
-      ? grp.followUpEmail
-      : grp.initialEmail;
-
-  const isSequenceBulkEligible = (grp: ProspectSequenceGroup) => {
-    const targetMsg = getSequenceTargetEmailMsg(grp);
-    return (
-      Boolean(grp.contactEmail) &&
-      grp.contactEmailStatus === "verified" &&
-      Boolean(targetMsg) &&
-      targetMsg?.status !== "sent" &&
-      targetMsg?.status !== "replied"
-    );
   };
 
   // Safe Bulk Send Selected Sequences (Verified-only + Pacing + Circuit Breaker)

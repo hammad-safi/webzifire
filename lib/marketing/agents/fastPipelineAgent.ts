@@ -275,9 +275,9 @@ Output STRICT JSON:
       jobType: "b2b_company_research",
       temperature: 0.35,
       maxOutputTokens: 2500,
-      timeoutMs: 4500,
+      timeoutMs: 8500,
       maxRetries: 0,
-      maxModelAttempts: 2,
+      maxModelAttempts: 4,
     });
 
     if (!data) {

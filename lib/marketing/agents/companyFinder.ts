@@ -428,6 +428,12 @@ TARGET SPECIALIZATION: High-Ticket Real Estate, PropTech & Architecture
 - Target firms needing bespoke property search portals, CRM integrations, and interactive lead calculators.`;
   }
 
+  const excludedDomainsSample = Array.from(existingDomains).slice(0, 100);
+  const exclusionRule =
+    excludedDomainsSample.length > 0
+      ? `\nDO NOT include any of these domains (they are already in our CRM):\n${excludedDomainsSample.join(", ")}\n`
+      : "";
+
   const prompt = `
 You are the Target Company Discovery Agent for WebziFire, an elite international software development agency.
 
@@ -442,9 +448,9 @@ Campaign Targeting Criteria:
 - Company Types: ${campaign.company_types.join(", ")}
 - Relevant Tech Keywords: ${campaign.tech_keywords.join(", ")}
 ${presetGuidance}
-
+${exclusionRule}
 TASK:
-Identify ${Math.max(limit * 2, 20)} real, verifiable companies in ${campaign.target_countries.join(", ")} that fit these criteria.
+Identify ${Math.max(limit * 2, 20)} real, verifiable, FRESH companies in ${campaign.target_countries.join(", ")} that fit these criteria and are NOT in the excluded domain list above.
 Prioritize:
 1. Growing SaaS businesses, digital tools, and tech startups building active web products.
 2. Companies actively needing or using modern web technologies (React, Next.js, Node.js, TypeScript).
@@ -473,10 +479,10 @@ Output strict JSON with an array of objects matching:
     const { data } = await callGeminiStructuredJson<{ companies: DiscoveredCompanyCandidate[] }>({
       prompt,
       jobType: "b2b_company_discovery",
-      temperature: 0.35,
-      timeoutMs: 4500,
+      temperature: 0.45,
+      timeoutMs: 9000,
       maxRetries: 0,
-      maxModelAttempts: 2,
+      maxModelAttempts: 4,
     });
 
     const uniqueCandidates: DiscoveredCompanyCandidate[] = [];

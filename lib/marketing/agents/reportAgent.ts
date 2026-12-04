@@ -61,9 +61,9 @@ Output STRICT JSON matching schema:
     }>({
       prompt,
       jobType: "b2b_qualification",
-      timeoutMs: 3500,
+      timeoutMs: 5000,
       maxRetries: 0,
-      maxModelAttempts: 1,
+      maxModelAttempts: 3,
     });
 
     const parsed = result?.data;
