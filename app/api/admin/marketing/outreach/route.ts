@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { isAuthenticatedAdmin } from "@/lib/auth/adminAuth";
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase";
+import {
+  buildSpaciousColdEmail,
+  buildSpaciousFollowUpEmail,
+} from "@/lib/marketing/emailFormatter";
 
 export const dynamic = "force-dynamic";
 
@@ -121,7 +125,65 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json().catch(() => ({}));
-    if (body.action !== "strip_meeting_links") {
+    const action = body.action as string | undefined;
+
+    if (action === "upgrade_spacious_format") {
+      const supabase = getSupabaseAdmin();
+      const { data: drafts, error: fetchErr } = await supabase
+        .from("b2b_outreach")
+        .select(
+          "id, message_type, message_content, subject, b2b_companies(name, industry, description), b2b_contacts(full_name)"
+        )
+        .eq("channel", "email")
+        .eq("status", "draft");
+
+      if (fetchErr) {
+        return NextResponse.json({ error: fetchErr.message }, { status: 500 });
+      }
+
+      let updatedCount = 0;
+      for (const draft of (drafts || []) as Array<any>) {
+        const companyName = draft.b2b_companies?.name || "your team";
+        const industry = draft.b2b_companies?.industry || "";
+        const description = draft.b2b_companies?.description || "";
+        const contactName = draft.b2b_contacts?.full_name || "";
+
+        const formattedBody =
+          draft.message_type === "follow_up"
+            ? buildSpaciousFollowUpEmail({
+                companyName,
+                contactName,
+                industry,
+                contextText: description,
+              })
+            : buildSpaciousColdEmail({
+                companyName,
+                contactName,
+                industry,
+                contextText: description,
+              });
+
+        const needsUpdate =
+          draft.message_content !== formattedBody ||
+          /nexora|full-lead|full-stack lead/i.test(draft.message_content || "");
+
+        if (!needsUpdate) continue;
+
+        const { error: upErr } = await supabase
+          .from("b2b_outreach")
+          .update({
+            message_content: formattedBody,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", draft.id);
+
+        if (!upErr) updatedCount++;
+      }
+
+      return NextResponse.json({ success: true, upgraded_count: updatedCount });
+    }
+
+    if (action !== "strip_meeting_links") {
       return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
     }
 

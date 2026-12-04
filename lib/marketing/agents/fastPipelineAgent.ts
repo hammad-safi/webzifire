@@ -3,6 +3,13 @@ import { B2BCampaign, B2BOpportunity, LeadPriority, OpportunityType, OutreachCha
 import { calculateLeadPriority } from "@/lib/marketing/verifier";
 import { matchPortfolioProof } from "@/lib/marketing/portfolioMatcher";
 import { extractSitePublicEmails } from "@/lib/marketing/emailDiscovery";
+import {
+  buildSpaciousColdEmail,
+  buildSpaciousFollowUpEmail,
+  getNicheServiceCopy,
+  normalizeToSpaciousEmailBody,
+  WEBZIFIRE_SIGNATURE_TEXT,
+} from "@/lib/marketing/emailFormatter";
 import { DiscoveredCompanyCandidate } from "./companyFinder";
 import { CompanyResearchResult } from "./researchAgent";
 import { QualificationResult } from "./qualificationAgent";
@@ -73,11 +80,18 @@ function buildDeterministicBundle(
   const realSiteEmail = siteEmails[0] || undefined;
   const score = 78;
   const priority: LeadPriority = calculateLeadPriority(score);
-  const asyncCta = `\n\nIf this aligns with anything on your current engineering roadmap, happy to share a quick technical breakdown or relevant examples here.`;
 
-  const coldBody = `Hi Team,\n\nI came across ${candidate.name} while looking at fast-growing teams in ${candidate.industry}. ${candidate.discovery_reason}.\n\nI run engineering at WebziFire, where we help product teams ship faster with React, Next.js, Node.js, and PostgreSQL without agency overhead.\n\n${matchedProof.proofSentence}${asyncCta}\n\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com`;
+  const coldBody = buildSpaciousColdEmail({
+    companyName: candidate.name,
+    industry: candidate.industry,
+    contextText: candidate.discovery_reason,
+  });
 
-  const followUpBody = `Hi Team,\n\nJust floating this back up in case my previous note got buried. Happy to share a brief technical audit or architecture ideas for ${candidate.name}'s web platform if helpful.\n\nBest regards,\nHammad Khan\nWebziFire`;
+  const followUpBody = buildSpaciousFollowUpEmail({
+    companyName: candidate.name,
+    industry: candidate.industry,
+    contextText: candidate.discovery_reason,
+  });
 
   return {
     research: {
@@ -186,8 +200,14 @@ export async function analyzeAndPitchCompanyFast(
       ? `Verified public emails found on site: ${siteEmails.join(", ")}`
       : "No public email found on site — NEVER invent or guess 'hello@domain' if unknown; set email to null and email_status to 'missing'.";
 
-  const prompt = `You are WebziFire's Autonomous B2B Prospecting & Outreach Engine.
-Founder: Hammad Khan | Email: inquire@webzifire.com | Stack: React, Next.js, Node.js, TypeScript, PostgreSQL, Supabase.
+  const nicheCopy = getNicheServiceCopy({
+    companyName: candidate.name,
+    industry: candidate.industry,
+    contextText: candidate.discovery_reason,
+  });
+
+  const prompt = `You are WebziFire's B2B Prospecting & Outreach Engine.
+Founder: Hammad Khan | Phone: +92 314 5660928 | Email: inquire@webzifire.com | Website: webzifire.com
 
 Target Company:
 - Name: ${candidate.name}
@@ -195,22 +215,29 @@ Target Company:
 - Website: ${candidate.website_url}
 - Country: ${candidate.country}
 - Industry: ${candidate.industry}
+- Niche Angle (${nicheCopy.vertical}): ${nicheCopy.capabilitiesLine}
 - Reason: ${candidate.discovery_reason}
 - ${siteEmailHint}
-
-Matched WebziFire Portfolio Proof to weave naturally into the cold email (1 concise sentence):
-"${matchedProof.proofSentence}"
 
 TASK: Output ONE concise JSON object covering:
 1. Company research summary, likely tech stack, 2-3 growth signals, 2-3 engineering needs.
 2. ICP Lead Score (0-100) + confidence_score + score_rationale.
-3. 1-2 key technical decision-makers (CTO, Founder, Head of Engineering) with public email ONLY if confirmed (${siteEmails[0] || "null if unknown — do not guess hello@"}), and LinkedIn URL/search URL.
-4. 1 specific high-ROI engineering opportunity for WebziFire.
+3. 1-2 key technical decision-makers (CTO, Founder, Head of Engineering, Managing Director) with public email ONLY if confirmed (${siteEmails[0] || "null if unknown — do not guess hello@"}), and LinkedIn URL/search URL.
+4. 1 specific high-ROI software/digital opportunity for WebziFire.
 5. 3 outreach drafts:
    - linkedin_note (<280 chars, friendly, zero links, no pitch)
    - cold_email_subject (3-6 words, lowercase/sentence case, no spam words or ALL CAPS)
-   - cold_email_body (65-95 words, plain friendly English, zero buzzwords like "synergy/bespoke/revolutionize", weave in the portfolio proof sentence, DO NOT arrange or propose calls/meetings or include booking/calendar links—instead end with a simple low-pressure async offer like "Happy to share a quick technical breakdown or examples if helpful—just reply here.", sign off strictly as:\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com)
-   - follow_up_subject & follow_up_body (short 40-word gentle Day-4 bump, zero meeting links, signed by Hammad Khan | WebziFire).
+   - cold_email_body:
+     STRICT SPACIOUS FORMAT RULES:
+     * Write in plain, warm, easy English (65-95 words).
+     * Separate EVERY single sentence/paragraph with a blank line (\\n\\n) so it reads cleanly and spaciously.
+     * Start with "Hi <FirstName or Team>," then blank line.
+     * Paragraph 1: Short genuine opener about ${candidate.name} (${nicheCopy.vertical}).
+     * Paragraph 2: What WebziFire does cleanly for their niche (ONLY present relevant WebziFire software services — DO NOT mention Nexora, Nexora ERP, or any unrelated past case study names).
+     * Paragraph 3: Specific services we can help with (${nicheCopy.capabilitiesLine}).
+     * Paragraph 4: Low-pressure closing ("I'd be happy to discuss whether there's an opportunity to work together.") — NO meeting/calendar links.
+     * Sign off strictly with:\n${WEBZIFIRE_SIGNATURE_TEXT}
+   - follow_up_subject & follow_up_body (short 40-word gentle Day-4 bump in the same Spacious \\n\\n format, NO Nexora ERP mentions, signed with the exact same signature above).
 
 Output STRICT JSON:
 {
@@ -339,15 +366,19 @@ Output STRICT JSON:
       {
         channel: "email",
         message_type: "cold_email",
-        subject: outreach.cold_email_subject || `Engineering roadmap at ${candidate.name}`,
-        message_content: outreach.cold_email_body || fallback.outreach_messages[1].message_content,
-        notes: `AI single-pass draft with proof: ${matchedProof.projectTitle} (${matchedProof.metricsSnippet})`,
+        subject: outreach.cold_email_subject || `Software partnership for ${candidate.name}`,
+        message_content: normalizeToSpaciousEmailBody(
+          outreach.cold_email_body || fallback.outreach_messages[1].message_content
+        ),
+        notes: `Spacious service draft (${nicheCopy.vertical})`,
       },
       {
         channel: "email",
         message_type: "follow_up",
-        subject: outreach.follow_up_subject || `Re: Engineering roadmap at ${candidate.name}`,
-        message_content: outreach.follow_up_body || fallback.outreach_messages[2].message_content,
+        subject: outreach.follow_up_subject || `Re: Software partnership for ${candidate.name}`,
+        message_content: normalizeToSpaciousEmailBody(
+          outreach.follow_up_body || fallback.outreach_messages[2].message_content
+        ),
         notes: "Day-4 follow-up draft",
       },
     ];

@@ -4,6 +4,10 @@ import crypto from "crypto";
 import { JournalArticleRecord, QualityReport } from "@/lib/automation/types";
 import { sanitizeColdEmailCopy } from "@/lib/marketing/spamShield";
 import { isResendMarketingEnabled } from "@/lib/marketing/sendGuardrails";
+import {
+  normalizeToSpaciousEmailBody,
+  renderSpaciousEmailHtml,
+} from "@/lib/marketing/emailFormatter";
 
 export function isSmtpConfigured(): boolean {
   return Boolean(
@@ -1010,24 +1014,13 @@ export async function sendDirectMarketingEmail(params: {
 }> {
   try {
     const rawContent = params.content || "";
-    const cleanContent = sanitizeColdEmailCopy(rawContent);
+    const cleanContent = normalizeToSpaciousEmailBody(sanitizeColdEmailCopy(rawContent));
 
     const fromName = params.fromName || process.env.MARKETING_FROM_NAME || "Hammad Khan | WebziFire";
     const replyTo = params.replyTo || "inquire@webzifire.com";
 
-    // Clean, natural executive HTML layout for primary inbox placement
-    const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${escapeHtml(params.subject)}</title>
-</head>
-<body style="margin:0;padding:20px;background-color:#ffffff;color:#1e1e1e;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.65;">
-  <div style="max-width:620px;white-space:pre-wrap;">
-${escapeHtml(cleanContent)}
-  </div>
-</body>
-</html>`;
+    // Explicit HTML <p> paragraphs so Gmail/Outlook never collapse newlines into a wall of text
+    const html = renderSpaciousEmailHtml(params.subject, cleanContent);
 
     // Route through Resend HTTPS API when explicitly enabled for marketing (avoids Hostinger SMTP limits)
     if (isResendMarketingEnabled() && process.env.RESEND_API_KEY) {

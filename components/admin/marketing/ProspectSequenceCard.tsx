@@ -16,7 +16,8 @@ import {
   ShieldCheck,
   Pencil,
   Save,
-  X
+  X,
+  Lock
 } from "lucide-react";
 import { OutreachRecord } from "@/lib/marketing/types";
 import { auditEmailSpamShield } from "@/lib/marketing/spamShield";
@@ -646,41 +647,75 @@ export function ProspectSequenceCard({
                   )}
                 </button>
 
-                {/* Option A: Direct Send Email via SMTP */}
-                {activeMsg.channel === "email" && activeMsg.status !== "sent" && (
-                  <button
-                    type="button"
-                    onClick={() => onDirectSendEmail(activeMsg.id)}
-                    disabled={
-                      sendingEmailId === activeMsg.id ||
-                      !effectiveEmail ||
-                      effectiveEmailStatus === "bounced"
-                    }
-                    title={
-                      !effectiveEmail
-                        ? "Add a recipient email via Edit Text first"
-                        : effectiveEmailStatus === "bounced"
-                        ? "Email previously bounced — edit to replace before sending"
-                        : "Send via safe guarded SMTP"
-                    }
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold transition-all shadow-md shadow-emerald-600/20 cursor-pointer disabled:opacity-50"
-                  >
-                    {sendingEmailId === activeMsg.id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Send className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {sendingEmailId === activeMsg.id
-                        ? "Sending..."
-                        : !effectiveEmail
-                        ? "Add Email to Send"
-                        : activeStep === "follow_up"
-                        ? "Send Follow-Up via SMTP"
-                        : "Send via SMTP (1-Click)"}
-                    </span>
-                  </button>
-                )}
+                {/* Option A: Direct Send Email via SMTP (Locked after 1x send; Step 2 locked until Day 4) */}
+                {activeMsg.channel === "email" &&
+                  (activeMsg.status === "sent" || activeMsg.status === "replied" ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-950/50 border border-emerald-500/30 text-emerald-300 font-mono text-xs font-semibold opacity-80 cursor-not-allowed"
+                      title="This message was already sent — re-sending is disabled"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Sent (Locked)</span>
+                    </button>
+                  ) : (
+                    (() => {
+                      const followUpLockedNotSent =
+                        activeStep === "follow_up" && sequence.initialEmail?.status !== "sent";
+                      const followUpLockedCooldown =
+                        activeStep === "follow_up" &&
+                        sequence.initialEmail?.status === "sent" &&
+                        !sequence.hasFollowUpDue;
+
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => onDirectSendEmail(activeMsg.id)}
+                          disabled={
+                            sendingEmailId === activeMsg.id ||
+                            !effectiveEmail ||
+                            effectiveEmailStatus === "bounced" ||
+                            followUpLockedNotSent ||
+                            followUpLockedCooldown
+                          }
+                          title={
+                            !effectiveEmail
+                              ? "Add a recipient email via Edit Text first"
+                              : effectiveEmailStatus === "bounced"
+                              ? "Email previously bounced — edit to replace before sending"
+                              : followUpLockedNotSent
+                              ? "Send Step 1 Cold Email first"
+                              : followUpLockedCooldown
+                              ? `Manual Follow-Up unlocks in ${sequence.daysUntilFollowUp || 4} days`
+                              : "Send via safe guarded SMTP"
+                          }
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold transition-all shadow-md shadow-emerald-600/20 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {sendingEmailId === activeMsg.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : followUpLockedNotSent || followUpLockedCooldown ? (
+                            <Lock className="w-3.5 h-3.5" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {sendingEmailId === activeMsg.id
+                              ? "Sending..."
+                              : !effectiveEmail
+                              ? "Add Email to Send"
+                              : followUpLockedNotSent
+                              ? "Send Step 1 First"
+                              : followUpLockedCooldown
+                              ? `Follow-Up Locked (${sequence.daysUntilFollowUp || 4}d)`
+                              : activeStep === "follow_up"
+                              ? "Send Follow-Up via SMTP"
+                              : "Send via SMTP (1-Click)"}
+                          </span>
+                        </button>
+                      );
+                    })()
+                  ))}
 
                 {/* Option A: Launch on LinkedIn */}
                 {activeMsg.channel === "linkedin" && (

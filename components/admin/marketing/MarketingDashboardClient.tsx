@@ -58,13 +58,13 @@ function getSequenceTargetEmailMsg(grp: ProspectSequenceGroup) {
 }
 
 function isSequenceBulkEligible(grp: ProspectSequenceGroup) {
-  const targetMsg = getSequenceTargetEmailMsg(grp);
+  // Bulk dispatch only sends initial Step 1 emails; Step 2 Follow-Ups are strictly manual after 4 days.
   return (
     Boolean(grp.contactEmail) &&
     grp.contactEmailStatus === "verified" &&
-    Boolean(targetMsg) &&
-    targetMsg?.status !== "sent" &&
-    targetMsg?.status !== "replied"
+    Boolean(grp.initialEmail) &&
+    grp.initialEmail?.status !== "sent" &&
+    grp.initialEmail?.status !== "replied"
   );
 }
 
@@ -139,6 +139,7 @@ export function MarketingDashboardClient() {
   const [sendingEmailId, setSendingEmailId] = useState<string | null>(null);
   const [sendingDigest, setSendingDigest] = useState(false);
   const [strippingCal, setStrippingCal] = useState(false);
+  const [upgradingDrafts, setUpgradingDrafts] = useState(false);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -982,6 +983,43 @@ export function MarketingDashboardClient() {
     ).length;
   }, [outreachList]);
 
+  const draftsNeedingSpaciousCount = useMemo(() => {
+    return outreachList.filter(
+      (m) =>
+        m.channel === "email" &&
+        m.status === "draft" &&
+        m.message_content &&
+        (/nexora|full-lead|full-stack lead/i.test(m.message_content) ||
+          !m.message_content.includes("+92 314 5660928") ||
+          !m.message_content.includes("webzifire.com"))
+    ).length;
+  }, [outreachList]);
+
+  const handleUpgradeDraftsToSpacious = async () => {
+    setUpgradingDrafts(true);
+    try {
+      const res = await fetch("/api/admin/marketing/outreach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "upgrade_spacious_format" })
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setBanner({ type: "err", text: json?.error || "Failed upgrading drafts." });
+      } else {
+        setBanner({
+          type: "ok",
+          text: `Upgraded ${json.upgraded_count || 0} draft(s) to the Spacious service format (+92 314 5660928, webzifire.com, zero Nexora ERP).`
+        });
+        await loadData();
+      }
+    } catch (err: any) {
+      setBanner({ type: "err", text: err?.message || "Failed upgrading drafts." });
+    } finally {
+      setUpgradingDrafts(false);
+    }
+  };
+
   const handleStripMeetingLinks = async () => {
     setStrippingCal(true);
     try {
@@ -1446,6 +1484,19 @@ export function MarketingDashboardClient() {
 
                 {/* Bulk Actions Controls */}
                 <div className="flex flex-wrap items-center gap-2">
+                  {draftsNeedingSpaciousCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleUpgradeDraftsToSpacious}
+                      disabled={upgradingDrafts}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1F0C12] border border-[#D6334A]/50 hover:bg-[#D6334A]/20 text-xs font-mono text-[#FAF7F2] cursor-pointer disabled:opacity-50"
+                      title="Reformat queued email drafts to Spacious service layout with phone + website and no Nexora ERP"
+                    >
+                      {upgradingDrafts ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 text-[#D6334A]" />}
+                      <span>Format Drafts Spacious ({draftsNeedingSpaciousCount})</span>
+                    </button>
+                  )}
+
                   {draftsWithCalCount > 0 && (
                     <button
                       type="button"

@@ -90,9 +90,57 @@ export async function POST(req: Request) {
 
     if (outreach.status === "sent" || outreach.status === "replied") {
       return NextResponse.json(
-        { error: "This outreach message has already been sent or replied to." },
+        { error: "Already sent — re-sending this email is disabled." },
         { status: 409 }
       );
+    }
+
+    // Enforce Step 1 -> 4-day manual Follow-Up rule
+    if (outreach.message_type === "follow_up") {
+      if (is_bulk) {
+        return NextResponse.json(
+          { error: "Follow-up emails are manual-only after the 4-day cooldown." },
+          { status: 422 }
+        );
+      }
+
+      let step1Query = supabase
+        .from("b2b_outreach")
+        .select("id, status, sent_at, updated_at, created_at")
+        .eq("company_id", outreach.company_id)
+        .eq("message_type", "cold_email")
+        .in("status", ["sent", "replied"])
+        .order("sent_at", { ascending: false })
+        .limit(1);
+
+      if (outreach.contact_id) {
+        step1Query = step1Query.eq("contact_id", outreach.contact_id);
+      }
+
+      const { data: step1Rows } = await step1Query;
+      const step1 = step1Rows?.[0];
+
+      if (!step1) {
+        return NextResponse.json(
+          { error: "Follow-up locked: Step 1 Cold Email must be sent first." },
+          { status: 422 }
+        );
+      }
+
+      const sentRef = step1.sent_at || step1.updated_at || step1.created_at;
+      const daysElapsed = sentRef
+        ? (Date.now() - new Date(sentRef).getTime()) / (1000 * 60 * 60 * 24)
+        : 0;
+
+      if (daysElapsed < 4) {
+        const daysLeft = Math.max(1, Math.ceil(4 - daysElapsed));
+        return NextResponse.json(
+          {
+            error: `Step 1 was already sent. Manual Follow-Up unlocks after 4 days (${daysLeft}d remaining).`
+          },
+          { status: 422 }
+        );
+      }
     }
 
     const targetEmail =

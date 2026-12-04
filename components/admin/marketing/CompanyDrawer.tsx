@@ -66,6 +66,7 @@ export function CompanyDrawer({
           contactName: contact?.full_name || "Decision-Maker",
           contactTitle: contact?.job_title,
           contactEmail: contact?.email || company.official_email || undefined,
+          contactEmailStatus: contact?.email_status,
           linkedinUrl: contact?.linkedin_url || company.linkedin_url || undefined,
           companyName: company.name,
           companyDomain: company.domain,
@@ -73,6 +74,9 @@ export function CompanyDrawer({
           companyId: company.id,
           contactId: msg.contact_id || undefined,
           hasFollowUpDue: false,
+          emailSentCount: 0,
+          linkedinSentCount: 0,
+          lastSentAt: null,
           sequenceStatus: "ready_initial"
         });
       }
@@ -89,18 +93,39 @@ export function CompanyDrawer({
 
     const list = Array.from(groupsMap.values());
     list.forEach((grp) => {
+      const initialDone =
+        grp.initialEmail?.status === "sent" || grp.initialEmail?.status === "replied";
+      const followUpDone =
+        grp.followUpEmail?.status === "sent" || grp.followUpEmail?.status === "replied";
+      const linkedinDone =
+        grp.linkedinMessage?.status === "sent" || grp.linkedinMessage?.status === "replied";
+
+      grp.emailSentCount = (initialDone ? 1 : 0) + (followUpDone ? 1 : 0);
+      grp.linkedinSentCount = linkedinDone ? 1 : 0;
+
+      const sentTimestamps = [
+        grp.initialEmail?.sent_at,
+        grp.followUpEmail?.sent_at,
+        grp.linkedinMessage?.sent_at
+      ]
+        .filter((d): d is string => Boolean(d))
+        .sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+      grp.lastSentAt = sentTimestamps[0] || null;
+
       if (grp.initialEmail?.status === "replied" || grp.followUpEmail?.status === "replied") {
         grp.sequenceStatus = "replied";
-      } else if (grp.initialEmail?.status === "sent" && grp.initialEmail.sent_at) {
-        const sentTime = new Date(grp.initialEmail.sent_at).getTime();
+      } else if (grp.initialEmail?.status === "sent") {
+        const sentRef =
+          grp.initialEmail.sent_at || grp.initialEmail.updated_at || grp.initialEmail.created_at;
+        const sentTime = sentRef ? new Date(sentRef).getTime() : Date.now();
         const daysElapsed = (Date.now() - sentTime) / (1000 * 60 * 60 * 24);
         if (daysElapsed >= 4 && grp.followUpEmail?.status !== "sent") {
           grp.hasFollowUpDue = true;
           grp.sequenceStatus = "followup_due";
-        } else if (daysElapsed < 4 && grp.followUpEmail?.status !== "sent") {
-          grp.daysUntilFollowUp = Math.ceil(4 - daysElapsed);
+        } else if (grp.followUpEmail?.status !== "sent") {
+          grp.daysUntilFollowUp = Math.max(1, Math.ceil(4 - daysElapsed));
           grp.sequenceStatus = "waiting_followup";
-        } else if (grp.followUpEmail?.status === "sent") {
+        } else {
           grp.sequenceStatus = "completed";
         }
       }

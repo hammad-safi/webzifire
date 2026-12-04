@@ -3,6 +3,12 @@ import { DiscoveredCompanyCandidate } from "./companyFinder";
 import { CompanyResearchResult } from "./researchAgent";
 import { B2BContact, B2BOpportunity, B2BOutreach, OutreachChannel, OutreachMessageType } from "@/lib/marketing/types";
 import { matchPortfolioProof, MatchedPortfolioProof } from "../portfolioMatcher";
+import {
+  buildSpaciousColdEmail,
+  getNicheServiceCopy,
+  normalizeToSpaciousEmailBody,
+  WEBZIFIRE_SIGNATURE_TEXT,
+} from "@/lib/marketing/emailFormatter";
 
 interface OutreachGenerationResult {
   messages: Array<{
@@ -35,25 +41,26 @@ export async function generateProspectOutreach(
     research.tech_stack
   );
 
-  const meetingUrl = options?.meetingBookingUrl?.trim() || "";
-  const shouldIncludeMeeting = Boolean(meetingUrl && options?.includeMeetingLink !== false);
+  const nicheCopy = getNicheServiceCopy({
+    companyName: candidate.name,
+    industry: candidate.industry,
+    contextText: `${research.description || candidate.discovery_reason} ${research.business_model}`,
+  });
 
   const prompt = `You are a world-class B2B Enterprise Business Development & Outreach copywriter for WebziFire.
 
 WebziFire Background:
-- Founder: Hammad Khan (Senior Full-Stack Engineer & Founder)
+- Founder: Hammad Khan (Founder | WebziFire)
+- Phone: +92 314 5660928 | Email: inquire@webzifire.com | Website: webzifire.com
 - Core Technologies: React, Next.js, Node.js, Express, TypeScript, PostgreSQL, MongoDB, Supabase
-- Core Services: Custom SaaS Development, Modern Web Applications, Enterprise ERP & POS systems, REST/GraphQL APIs, Engineering Team Augmentation, Bug Fixing & Code Modernization
-- Value Proposition: High-velocity, production-grade engineering without agency bloat or communication friction.
-- Email Sign-off: Always sign cold emails as:
-  Best regards,
-  Hammad Khan
-  Founder & Full-Stack Lead | WebziFire
-  inquire@webzifire.com
+- Core Services: Custom SaaS Development, Modern Web Applications, Real Estate Portals & CRM Automation, E-Commerce Storefronts, REST/GraphQL APIs, Custom Integrations
+- Email Sign-off: Always sign cold emails cleanly as:
+${WEBZIFIRE_SIGNATURE_TEXT}
 
 Prospect Information:
 Company: ${candidate.name}
-Industry: ${candidate.industry}
+Industry: ${candidate.industry} (${nicheCopy.vertical})
+Recommended Service Capabilities: ${nicheCopy.capabilitiesLine}
 Website: ${candidate.website_url}
 Business Model: ${research.business_model}
 Tech Stack: ${research.tech_stack.join(", ")}
@@ -68,29 +75,15 @@ LinkedIn: ${contact.linkedin_url || "N/A"}
 
 Key Opportunity Identified:
 Type: ${opportunity?.opportunity_type || "Custom Dev Project"}
-Title: ${opportunity?.title || "Full-Stack Development Acceleration"}
-Approach Angle: ${opportunity?.match_rationale || "Direct senior developer support"}
+Title: ${opportunity?.title || "Software & Platform Support"}
 
-AUTHENTIC SOCIAL PROOF (Idea 3 - Production Case Study Match):
-- Featured Project: ${matchedProof.projectTitle}
-- Category: ${matchedProof.category}
-- Proven Metric: ${matchedProof.metricsSnippet}
-- Recommended Proof Sentence: "${matchedProof.proofSentence}"
-- Instruction: Naturally integrate a 1-sentence reference to this relevant project in the Cold Email and Follow-Up to provide concrete social proof.
-
-CALL-TO-ACTION RULE (STRICT):
-- DO NOT arrange meetings, propose video calls, or include any calendar/booking links.
-- End with a lightweight, zero-pressure async question (e.g., "If you'd like, I can share a quick technical breakdown or code sample—just let me know.").
-
-Outreach Principles:
-1. SIMPLE, EASY ENGLISH (STRICT): Write in plain, friendly, conversational English. Never use complex words or corporate buzzwords (STRICTLY NO "synergy", "bespoke", "paradigm", "cutting-edge", "revolutionize", "spearheading", "holistic", "streamline").
-2. CONVERSATIONAL DEVELOPER TONE: Sound like a friendly senior software engineer reaching out casually to another engineer or founder. Direct, humble, and polite.
-3. CONCISE PARAGRAPHS: Keep paragraphs very short (1-2 sentences each). Total cold email length must be between 60 and 95 words.
-4. STRICTLY NO SPAM, generic sales templates, buzzword soup, or aggressive pitches.
-5. Reference concrete details (e.g., their tech stack, a recent product feature, or their engineering growth).
-6. For LinkedIn Connection Request: MUST be under 300 characters. No pitch, just genuine interest in their work or a specific technical observation. Do NOT include calendar links in LinkedIn connection notes.
-7. For Cold Email: Engaging, short subject line (3-6 words, no clickbait); personalized opener acknowledging their product; concise statement of how WebziFire can assist (e.g., accelerating their Next.js roadmap or building an internal tool/API); integrate the matched social proof; finish with the polite CTA.
-8. For Follow-Up Email: Scheduled for 4 days later. Gentle, concise bump sharing one additional relevant insight or engineering capability.
+STRICT STYLE RULES:
+1. SPACIOUS PARAGRAPH FORMAT: Put a blank line (\\n\\n) between EVERY sentence/paragraph so Gmail renders clean breathing room.
+2. SERVICE-FOCUSED (NO CASE STUDIES): Present WebziFire's relevant services clearly for ${candidate.industry}. DO NOT mention Nexora or Nexora ERP.
+3. SIMPLE ENGLISH: Plain, warm, conversational English (60-95 words). Zero corporate buzzwords. No calendar/booking links.
+4. For LinkedIn Connection Request: Under 280 chars, zero pitch, zero links.
+5. For Cold Email: Short subject (3-6 words, lowercase/sentence case), spacious opener, service alignment, polite CTA ("I'd be happy to discuss whether there's an opportunity to work together."), full WebziFire signature (Name, Role, Phone, Email, Website).
+6. For Follow-Up Email: Short Day-4 bump in the same spacious format and signature.
 
 Generate 3 personalized message drafts:
 1. LinkedIn Connection Request (channel: "linkedin", message_type: "connection_request")
@@ -125,17 +118,25 @@ Output STRICT JSON matching schema:
       contact_id: contact.id,
       channel: msg.channel,
       message_type: msg.message_type,
-      subject: msg.subject || (msg.channel === "email" ? `Engineering roadmap at ${candidate.name}` : null),
-      message_content: msg.message_content.trim(),
+      subject: msg.subject || (msg.channel === "email" ? `Software partnership for ${candidate.name}` : null),
+      message_content:
+        msg.channel === "email"
+          ? normalizeToSpaciousEmailBody(msg.message_content)
+          : msg.message_content.trim(),
       status: "draft" as const,
-      notes: `AI drafted with matched proof: ${matchedProof.projectTitle} (${matchedProof.metricsSnippet})`
+      notes: `Spacious service draft (${nicheCopy.vertical})`
     }));
   } catch (error) {
     console.error(`[OutreachAgent] Error generating outreach for ${contact.full_name} @ ${candidate.name}:`, error);
 
     const firstName = contact.full_name.split(" ")[0] || contact.full_name;
-    const linkedinConnect = `Hi ${firstName}, noticed your technical leadership at ${candidate.name}. Impressive work with your platform. Would love to connect and follow your updates!`;
-    const coldEmail = `Hi ${firstName},\n\nI came across ${candidate.name} while following engineering teams in ${candidate.industry}. Really impressed by what you're building.\n\nI lead engineering at WebziFire, where we help teams accelerate their web apps, SaaS features, and API integrations with Next.js, React, Node.js, and TypeScript.\n\n${matchedProof.proofSentence}\n\nAre you looking to augment your development team or accelerate any upcoming product initiatives? Happy to share a quick breakdown or relevant examples here if helpful.\n\nBest regards,\nHammad Khan\nFounder & Full-Stack Lead | WebziFire\ninquire@webzifire.com`;
+    const linkedinConnect = `Hi ${firstName}, noticed your work at ${candidate.name}. Would love to connect and follow your updates!`;
+    const coldEmail = buildSpaciousColdEmail({
+      companyName: candidate.name,
+      contactName: contact.full_name,
+      industry: candidate.industry,
+      contextText: `${research.description || candidate.discovery_reason} ${research.business_model}`,
+    });
 
     return [
       {

@@ -13,7 +13,8 @@ import {
   Clock,
   Bell,
   X,
-  MessageCircle
+  MessageCircle,
+  Lock
 } from "lucide-react";
 import { OutreachRecord } from "@/lib/marketing/types";
 import { auditEmailSpamShield } from "@/lib/marketing/spamShield";
@@ -319,34 +320,50 @@ export function OutreachSequenceTable({
                       </button>
 
                       {targetEmailMsg &&
-                        targetEmailMsg.status !== "sent" &&
-                        targetEmailMsg.status !== "replied" &&
-                        !awaitingCooldown && (
-                          <button
-                            type="button"
-                            onClick={() => onDirectSendEmail(targetEmailMsg.id)}
-                            disabled={isSendingThis || !canSendEmail}
-                            title={
-                              !seq.contactEmail
-                                ? "Click Edit to add recipient email first"
-                                : isBounced
-                                ? "Email previously bounced — click Edit to replace it"
-                                : seq.hasFollowUpDue
-                                ? "Send Follow-Up via safe guarded SMTP"
-                                : "Send Cold Email via safe guarded SMTP"
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-mono font-bold cursor-pointer disabled:opacity-45"
-                          >
-                            {isSendingThis ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Send className="w-3 h-3" />
-                            )}
-                            <span>
-                              {isSendingThis ? "..." : seq.hasFollowUpDue ? "Send Follow-Up" : "Send"}
-                            </span>
-                          </button>
-                        )}
+                      targetEmailMsg.status !== "sent" &&
+                      targetEmailMsg.status !== "replied" &&
+                      !awaitingCooldown ? (
+                        <button
+                          type="button"
+                          onClick={() => onDirectSendEmail(targetEmailMsg.id)}
+                          disabled={isSendingThis || !canSendEmail}
+                          title={
+                            !seq.contactEmail
+                              ? "Click Edit to add recipient email first"
+                              : isBounced
+                              ? "Email previously bounced — click Edit to replace it"
+                              : seq.hasFollowUpDue
+                              ? "Send Follow-Up via safe guarded SMTP"
+                              : "Send Cold Email via safe guarded SMTP"
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-mono font-bold cursor-pointer disabled:opacity-45"
+                        >
+                          {isSendingThis ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )}
+                          <span>
+                            {isSendingThis ? "..." : seq.hasFollowUpDue ? "Send Follow-Up" : "Send"}
+                          </span>
+                        </button>
+                      ) : awaitingCooldown ? (
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#180A0E] border border-[#2C181B] text-[10px] font-mono text-[#8A8175]"
+                          title="Step 1 sent — re-sending disabled; manual Follow-Up unlocks after 4 days"
+                        >
+                          <Lock className="w-3 h-3 text-emerald-400" />
+                          <span>Locked ({seq.daysUntilFollowUp || 4}d)</span>
+                        </span>
+                      ) : emailSentCount >= 2 ? (
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-[10px] font-mono text-emerald-300"
+                          title="All outreach emails sent — re-sending disabled"
+                        >
+                          <Lock className="w-3 h-3" />
+                          <span>Sent 2x</span>
+                        </span>
+                      ) : null}
 
                       {seq.linkedinMessage && (
                         <button
